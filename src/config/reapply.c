@@ -27,12 +27,14 @@
 #include "mango/ipc/ipc.h"
 #include "mango/layout/arrange.h"
 #include "mango/layout/layout.h"
+#include "mango/layout/tag_ratio.h"
 #include "mango/manage/client.h"
 #include "mango/manage/layer.h"
 #include "mango/manage/misc.h"
 #include "mango/manage/monitor.h"
 #include "mango/manage/tab.h"
 #include "mango/switcher/switcher.h"
+#include "mango/workspace_overview/workspace_overview.h"
 #include <scenefx/types/wlr_scene.h>
 #include <unistd.h>
 #include <wlr/backend/libinput.h>
@@ -109,6 +111,12 @@ void set_xcursor_env() {
 
 void reapply_rootbg(void) {
 	wlr_scene_rect_set_color(server.root_bg, config.rootcolor);
+	Monitor *m = NULL;
+	wl_list_for_each(m, &server.monitors, link) {
+		if (m->blur) {
+			wlr_scene_optimized_blur_mark_dirty(m->blur);
+		}
+	}
 }
 
 void reapply_property(void) {
@@ -117,29 +125,20 @@ void reapply_property(void) {
 	// reset border width when config change
 	wl_list_for_each(c, &server.clients, link) {
 		if (c && !c->iskilling) {
-			if (!c->no_border && !c->isfullscreen) {
-				c->bw = config.borderpx;
-			}
-			/* Reload visual rules without replaying map-only actions. One-shot
-			 * rules remain map-only and must not be consumed by existing clients. */
-			c->glass = 0;
-			c->glass_radius = -1;
-			c->popup_glass = 0;
-			c->popup_glass_radius = -1;
-			c->popup_glass_ungrabbed = 0;
+			/* Reapply fixed properties without replaying map-only or one-shot rules. */
 			const char *appid = client_get_appid(c);
 			const char *title = client_get_title(c);
+			reset_fixed_rule_properties(c);
 			for (int32_t i = 0; i < config.window_rules_count; i++) {
 				ConfigWinRule *r = &config.window_rules[i];
 				if (r->is_once ||
 					!is_window_rule_matches(r, appid ? appid : "broken",
 										   title ? title : "broken"))
 					continue;
-				APPLY_INT_PROP(c, r, glass);
-				APPLY_INT_PROP(c, r, glass_radius);
-				APPLY_INT_PROP(c, r, popup_glass);
-				APPLY_INT_PROP(c, r, popup_glass_radius);
-				APPLY_INT_PROP(c, r, popup_glass_ungrabbed);
+				apply_fixed_rule_properties(c, r);
+			}
+			if (!c->no_border && !c->isfullscreen) {
+				c->bw = config.borderpx;
 			}
 			client_sync_blur_optimized(c);
 			if (c->glass) {
@@ -190,7 +189,6 @@ void reapply_tagrule(void) {
 }
 
 void reset_option(void) {
-	init_baked_points();
 	pointer_cursor_activity();
 	reset_keyboard_layout();
 	reset_blur_params();
@@ -509,7 +507,6 @@ void tag_rule_apply_to_slot(Monitor *m, const ConfigTagRule *tr, uint32_t tag) {
 
 void parse_tagrule(Monitor *m) {
 	int32_t i;
-	Client *c = NULL;
 	const Layout *prev_config_ltidxs[PERTAG_SLOTS];
 
 	for (i = 0; i < PERTAG_SLOTS; i++)
@@ -539,12 +536,8 @@ void parse_tagrule(Monitor *m) {
 	}
 
 	for (i = 1; i <= config.tag_num; i++) {
-		wl_list_for_each(c, &server.clients, link) {
-			if ((c->tags & (1 << (i - 1)) & TAGMASK) && ISTILED(c)) {
-				if (m->pertag->mfacts[i] > 0.0f)
-					c->master_mfact_per = m->pertag->mfacts[i];
-			}
-		}
+		if (m->pertag->mfacts[i] > 0.0f)
+			tag_ratio_state_set_master_mfact(m, i, m->pertag->mfacts[i]);
 	}
 }
 
@@ -573,6 +566,7 @@ void reset_tag(int old_tag_num) {
 			if (m->pertag->prevtag > (uint32_t)config.tag_num)
 				m->pertag->prevtag = config.tag_num;
 			sync_workspaces_to_tag_num(m);
+			tag_ratio_state_begin(m, get_mon_curtag(m), true);
 		}
 	}
 }
@@ -582,6 +576,7 @@ int32_t reload_config(const Arg *arg) {
 	parse_config();
 	reset_tag(old_tag_num);
 	reset_option();
+	workspace_overview_reload();
 	update_seat_capabilities();
 	apply_primary_selection();
 	printstatus(IPC_WATCH_ARRANGGE);

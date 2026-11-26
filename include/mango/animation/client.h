@@ -23,7 +23,8 @@ void set_client_open_animation(Client *c, struct wlr_box geo);
 
 void scene_buffer_apply_effect(struct wlr_scene_buffer *buffer, int32_t sx,
 							   int32_t sy, void *data);
-void buffer_set_effect(Client *c, BufferData data);
+void buffer_set_effect(Client *c, BufferData data,
+					   const struct wlr_box *window_clip);
 
 void client_draw_shadow(Client *c, struct ivec2 offsets);
 void client_draw_group_bar(Client *c, struct ivec2 offsets);
@@ -37,6 +38,11 @@ void client_draw_split_border(Client *c, bool hit_no_border,
 void client_draw_border(Client *c, struct ivec2 offsets);
 struct ivec2 clip_to_hide(Client *c, struct wlr_box *clip_box,
 						  struct ivec2 offsets);
+int32_t client_drop_zone(const Layout *layout, bool ismaster,
+						 int32_t visible_tiling_clients, double rel_x,
+						 double rel_y, int32_t width, int32_t height,
+						 struct wlr_box *zone);
+void client_set_drop_area_color(Client *c);
 void client_set_drop_area(Client *c);
 
 /* ---------- central rendering entry point ---------- */
@@ -58,6 +64,7 @@ typedef struct ResizeOpts {
 	bool interact; // Interactive resize (window resized by mouse drag).
 	bool skip_ov_enter_anim; // Pre-arrangement stage: skip the overview enter
 							 // zoom.
+	bool skip_animation;  // Commit the final geometry without a move animation.
 	bool force_configure; // Must be sent even if the box did not change (client
 						  // ConfigureRequest).
 	uint32_t drag_edge;

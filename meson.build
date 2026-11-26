@@ -1,5 +1,5 @@
 project('mango', ['c'],
-  version : '0.18.5',
+  version : '0.19.1',
 )
 
 subdir('protocols')
@@ -42,6 +42,7 @@ libscenefx_dep = subproject('scenefx',
 pixman_dep = dependency('pixman-1')
 cjson_dep = dependency('libcjson')
 pangocairo_dep = dependency('pangocairo')
+glesv2_dep = dependency('glesv2')
 
 # version info
 git = find_program('git', required : false)
@@ -80,6 +81,10 @@ c_args = [
   '-DVERSION="@0@"'.format(version_with_hash),
   '-DSYSCONFDIR="@0@"'.format('/etc'),
 ]
+
+if libscenefx_dep.found()
+  c_args += '-DMANGO_SCENEFX'
+endif
 
 # add debug args only when debug option is enabled
 if get_option('asan')
@@ -129,6 +134,7 @@ executable('mango',
     pixman_dep,
     cjson_dep,
     pangocairo_dep,
+    glesv2_dep,
   ],
   install : true,
   c_args : c_args,
