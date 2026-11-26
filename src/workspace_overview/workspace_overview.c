@@ -178,10 +178,12 @@ void wsov_finish_client_geometry(Client *c) {
 	if (!c || !c->scene)
 		return;
 
-	if (c->animation.running && c->animation.action == MOVE) {
+	if (c->animation.running &&
+		(c->animation.action == MOVE || c->animation.action == OPEN)) {
 		wlr_scene_node_set_position(&c->scene->node, c->animation.current.x,
 									c->animation.current.y);
 		c->need_output_flush = true;
+		animation_schedule_client(c);
 		return;
 	}
 	client_set_finish_geometry(c);

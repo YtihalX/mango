@@ -168,6 +168,8 @@ bind=SUPER+ALT,Escape,leaveworkspaceoverview,
 `toggleworkspaceoverview` and `enterworkspaceoverview` can reverse an in-progress
 exit directly from its current zoom position. Toggling during the enter
 animation similarly reverses back toward the selected workspace.
+A floating window that starts opening in the overview keeps animating if the
+overview closes first.
 
 Pointer interaction:
 
