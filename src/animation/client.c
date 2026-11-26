@@ -265,12 +265,11 @@ void set_client_open_animation(Client *c, struct wlr_box geo) {
 }
 
 struct client_buffer_effect_data {
-	Client *client;
 	BufferData buffer;
 	int32_t origin_x;
 	int32_t origin_y;
 	struct wlr_box window_clip;
-	struct wlr_box monitor_clip;
+	const struct wlr_box *monitor_clip;
 };
 
 static void client_reset_surface_clip(Client *c);
@@ -376,14 +375,6 @@ void scene_buffer_apply_effect(struct wlr_scene_buffer *buffer, int32_t sx,
 	if (wlr_xdg_popup_try_from_wlr_surface(surface) != NULL)
 		return;
 
-#ifdef XWAYLAND
-	if (client_is_x11(effect_data->client)) {
-		wlr_scene_buffer_set_corner_radii(buffer,
-										 buffer_data->corner_location);
-		return;
-	}
-#endif
-
 	struct wlr_box natural_box;
 	if (!client_scene_buffer_get_box(buffer, sx, sy, &natural_box))
 		return;
@@ -410,16 +401,10 @@ void scene_buffer_apply_effect(struct wlr_scene_buffer *buffer, int32_t sx,
 										scale_y));
 	}
 
-	struct wlr_box visible_in_window;
-	if (!wlr_box_intersection(&visible_in_window, &scaled_box,
-							  &effect_data->window_clip)) {
-		wlr_scene_node_set_enabled(&buffer->node, false);
-		return;
-	}
-
 	struct wlr_box visible;
-	if (!wlr_box_intersection(&visible, &visible_in_window,
-							  &effect_data->monitor_clip)) {
+	if (!wlr_box_intersection(&visible, &scaled_box, &effect_data->window_clip) ||
+		(effect_data->monitor_clip &&
+		 !wlr_box_intersection(&visible, &visible, effect_data->monitor_clip))) {
 		wlr_scene_node_set_enabled(&buffer->node, false);
 		return;
 	}
@@ -465,16 +450,26 @@ void buffer_set_effect(Client *c, BufferData data,
 		return;
 	}
 
-	int32_t scene_x = c->animation.current.x;
-	int32_t scene_y = c->animation.current.y;
-	wlr_scene_node_coords(&c->scene->node, &scene_x, &scene_y);
+	/* XWayland's source box, size and position are already clipped. */
+	if (client_is_x11(c)) {
+		wlr_scene_node_for_each_buffer(&c->scene_surface->node,
+									   scene_buffer_apply_corner_radii,
+									   &data.corner_location);
+		return;
+	}
 
-	struct wlr_box monitor_clip = {
-		.x = c->mon->m.x - scene_x,
-		.y = c->mon->m.y - scene_y,
-		.width = c->mon->m.width,
-		.height = c->mon->m.height,
-	};
+	bool clip_to_output = !client_is_ignore_output_clip(c);
+	struct wlr_box monitor_clip;
+	if (clip_to_output) {
+		int32_t scene_x, scene_y;
+		wlr_scene_node_coords(&c->scene->node, &scene_x, &scene_y);
+		monitor_clip = (struct wlr_box){
+			.x = c->mon->m.x - scene_x,
+			.y = c->mon->m.y - scene_y,
+			.width = c->mon->m.width,
+			.height = c->mon->m.height,
+		};
+	}
 
 	/*
 	 * window_clip is expressed in the xdg surface's buffer coordinates, where
@@ -484,27 +479,29 @@ void buffer_set_effect(Client *c, BufferData data,
 	 * to the client scene tree before using it as the visible origin.
 	 */
 	struct wlr_box geometry = {0};
-	client_get_geometry(c, &geometry);
+	if (clip_to_output || data.should_scale)
+		client_get_geometry(c, &geometry);
 
-	if (!client_is_x11(c) && !data.should_scale) {
+	if (!data.should_scale) {
 		/*
 		 * Without scaling, keep the clip in wlroots' subsurface tree. It then
 		 * survives later client commits, which otherwise rewrite each buffer's
 		 * source box and destination size back to the natural surface geometry.
 		 */
-		struct wlr_box monitor_in_surface = {
-			.x = monitor_clip.x - c->scene_surface->node.x + geometry.x,
-			.y = monitor_clip.y - c->scene_surface->node.y + geometry.y,
-			.width = monitor_clip.width,
-			.height = monitor_clip.height,
-		};
+		const struct wlr_box *surface_clip = window_clip;
 		struct wlr_box visible;
-		if (!wlr_box_intersection(&visible, window_clip, &monitor_in_surface)) {
-			wlr_scene_node_set_enabled(&c->scene_surface->node, false);
-			return;
+		if (clip_to_output) {
+			struct wlr_box monitor_in_surface = monitor_clip;
+			monitor_in_surface.x += geometry.x - c->scene_surface->node.x;
+			monitor_in_surface.y += geometry.y - c->scene_surface->node.y;
+			if (!wlr_box_intersection(&visible, window_clip, &monitor_in_surface)) {
+				wlr_scene_node_set_enabled(&c->scene_surface->node, false);
+				return;
+			}
+			surface_clip = &visible;
 		}
 
-		client_apply_surface_clip(c, &visible);
+		client_apply_surface_clip(c, surface_clip);
 		wlr_scene_node_for_each_buffer(&c->scene_surface->node,
 									   scene_buffer_apply_corner_radii,
 									   &data.corner_location);
@@ -518,7 +515,6 @@ void buffer_set_effect(Client *c, BufferData data,
 	client_reset_surface_clip(c);
 
 	struct client_buffer_effect_data effect_data = {
-		.client = c,
 		.buffer = data,
 		.origin_x = c->scene_surface->node.x,
 		.origin_y = c->scene_surface->node.y,
@@ -528,7 +524,7 @@ void buffer_set_effect(Client *c, BufferData data,
 			.width = window_clip->width,
 			.height = window_clip->height,
 		},
-		.monitor_clip = monitor_clip,
+		.monitor_clip = clip_to_output ? &monitor_clip : NULL,
 	};
 	wlr_scene_node_for_each_buffer(&c->scene_surface->node,
 								   scene_buffer_apply_effect, &effect_data);

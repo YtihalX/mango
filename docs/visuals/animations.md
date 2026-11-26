@@ -15,6 +15,9 @@ layer_animations=1
 Windows and layers advance on one animation clock. Each output still presents
 independently and only receives animation damage where the old or new scene
 content touches it, including when a window moves between outputs.
+Floating windows can span outputs without separating glass from their content.
+When a glass window closes, its snapshot clips the content and glass together
+as they animate off the output.
 
 ## Animation Types
 

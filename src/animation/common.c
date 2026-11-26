@@ -490,54 +490,6 @@ struct SnapshotClipData {
 	bool scale;
 };
 
-static void scene_snapshot_prepare_clip(struct wlr_scene_node *node,
-										struct SnapshotClipData *clip) {
-	if (node->type == WLR_SCENE_NODE_BUFFER) {
-		if (!node->enabled) {
-			wlr_scene_node_set_enabled(node, true);
-		}
-		return;
-	}
-	if (node->type == WLR_SCENE_NODE_BLUR) {
-		struct wlr_scene_blur *blur = wlr_scene_blur_from_node(node);
-		MangoSceneNode *snapshot_node = mango_scene_node_find(node);
-		if (!blur->glass || !snapshot_node ||
-			snapshot_node->type != Snapshot || !snapshot_node->owner)
-			return;
-
-		SnapshotMetadata *meta = snapshot_node->owner;
-		int32_t x, y;
-		wlr_scene_node_coords(node, &x, &y);
-		struct wlr_box box = {
-			.x = x - node->x + meta->orig_x,
-			.y = y - node->y + meta->orig_y,
-			.width = clip->scale ? clip->width : meta->orig_width,
-			.height = clip->scale ? clip->height : meta->orig_height,
-		};
-		struct wlr_box visible;
-		if (box.width <= 0 || box.height <= 0 ||
-			!wlr_box_intersection(&visible, &box, &clip->bounds)) {
-			wlr_scene_node_set_enabled(node, false);
-			return;
-		}
-
-		wlr_scene_node_set_enabled(node, true);
-		wlr_scene_blur_set_geometry(blur, meta->orig_x + visible.x - box.x,
-									meta->orig_y + visible.y - box.y,
-									visible.width, visible.height, blur->corners);
-		return;
-	}
-	if (node->type != WLR_SCENE_NODE_TREE) {
-		return;
-	}
-
-	struct wlr_scene_tree *tree = wlr_scene_tree_from_node(node);
-	struct wlr_scene_node *child;
-	wl_list_for_each(child, &tree->children, link) {
-		scene_snapshot_prepare_clip(child, clip);
-	}
-}
-
 static void scene_snapshot_for_each_buffer_node(
 	struct wlr_scene_node *node, int32_t sx, int32_t sy,
 	wlr_scene_buffer_iterator_func_t iterator, void *data) {
@@ -573,8 +525,8 @@ scene_snapshot_for_each_buffer(struct wlr_scene_tree *snapshot,
 }
 
 static void scene_snapshot_clip_buffer(struct wlr_scene_buffer *buffer,
-									   int32_t sx, int32_t sy, void *data) {
-	struct SnapshotClipData *clip = data;
+									   int32_t sx, int32_t sy,
+									   const struct SnapshotClipData *clip) {
 	MangoSceneNode *snapshot_node = mango_scene_node_find(&buffer->node);
 	if (!snapshot_node || snapshot_node->type != Snapshot ||
 		!snapshot_node->owner) {
@@ -670,6 +622,48 @@ static void scene_snapshot_clip_buffer(struct wlr_scene_buffer *buffer,
 	wlr_scene_buffer_set_source_box(buffer, &clipped_src);
 }
 
+/* Child coordinates and clip bounds are both relative to the snapshot root. */
+static void scene_snapshot_clip_nodes(struct wlr_scene_node *node, int32_t sx,
+									  int32_t sy, const struct SnapshotClipData *clip) {
+	switch (node->type) {
+	case WLR_SCENE_NODE_TREE: {
+		struct wlr_scene_tree *tree = wlr_scene_tree_from_node(node);
+		struct wlr_scene_node *child;
+		wl_list_for_each(child, &tree->children, link)
+			scene_snapshot_clip_nodes(child, sx + child->x, sy + child->y, clip);
+		break;
+	}
+	case WLR_SCENE_NODE_BUFFER:
+		scene_snapshot_clip_buffer(wlr_scene_buffer_from_node(node), sx, sy, clip);
+		break;
+	case WLR_SCENE_NODE_BLUR: {
+		struct wlr_scene_blur *blur = wlr_scene_blur_from_node(node);
+		MangoSceneNode *snapshot_node = mango_scene_node_find(node);
+		if (!blur->glass || !snapshot_node ||
+			snapshot_node->type != Snapshot || !snapshot_node->owner)
+			return;
+
+		SnapshotMetadata *meta = snapshot_node->owner;
+		struct wlr_box box = {
+			.x = sx - node->x + meta->orig_x,
+			.y = sy - node->y + meta->orig_y,
+			.width = clip->scale ? clip->width : meta->orig_width,
+			.height = clip->scale ? clip->height : meta->orig_height,
+		};
+		struct wlr_box visible;
+		bool intersects = wlr_box_intersection(&visible, &box, &clip->bounds);
+		wlr_scene_node_set_enabled(node, intersects);
+		if (intersects)
+			wlr_scene_blur_set_geometry(blur, meta->orig_x + visible.x - box.x,
+										meta->orig_y + visible.y - box.y,
+										visible.width, visible.height, blur->corners);
+		break;
+	}
+	default:
+		break;
+	}
+}
+
 void scene_snapshot_clip_to_box(struct wlr_scene_tree *snapshot,
 								const struct wlr_box *bounds, bool scale,
 								int32_t width, int32_t height) {
@@ -677,21 +671,15 @@ void scene_snapshot_clip_to_box(struct wlr_scene_tree *snapshot,
 		return;
 	}
 
-	/*
-	 * The snapshot iterator reports child coordinates relative to the snapshot
-	 * root. Translate the monitor bounds into the same coordinate space.
-	 */
-	struct wlr_box local_bounds = *bounds;
-	local_bounds.x -= snapshot->node.x;
-	local_bounds.y -= snapshot->node.y;
-	struct SnapshotClipData clip = {
-		.bounds = local_bounds,
+	int32_t x, y;
+	wlr_scene_node_coords(&snapshot->node, &x, &y);
+	const struct SnapshotClipData clip = {
+		.bounds = {bounds->x - x, bounds->y - y, bounds->width, bounds->height},
 		.width = width,
 		.height = height,
 		.scale = scale,
 	};
-	scene_snapshot_prepare_clip(&snapshot->node, &clip);
-	scene_snapshot_for_each_buffer(snapshot, scene_snapshot_clip_buffer, &clip);
+	scene_snapshot_clip_nodes(&snapshot->node, 0, 0, &clip);
 }
 
 void scene_snapshot_apply_opacity(struct wlr_scene_tree *snapshot,
