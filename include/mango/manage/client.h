@@ -75,13 +75,15 @@ struct Client {
 	struct wlr_scene_rect *droparea;
 	struct wlr_scene_rect *splitindicator[4];
 	struct wlr_scene_shadow *shadow;
-	struct wlr_scene_rect *shield;
 	struct wlr_scene_blur *blur;
 	struct wlr_scene_tree *scene_surface;
 	struct wlr_scene_tree *image_capture_tree;
 	struct wlr_scene *image_capture_scene;
 	struct wlr_ext_image_capture_source_v1 *image_capture_source;
 	struct wlr_scene_surface *image_capture_scene_surface;
+	struct wlr_scene_rect *shield;
+	struct wlr_scene_rect *drag_card_shield;
+	struct wlr_scene_rect *overview_card_shield;
 	struct wlr_scene_tree *overview_scene_surface;
 	MangoJumpLabel *jump_label_node;
 	MangoDimNode *dim_node;
@@ -119,6 +121,10 @@ struct Client {
 	int32_t xwl_req_x, xwl_req_y, xwl_req_w, xwl_req_h;
 	bool xwl_req_valid;
 #endif
+	/* Last clip on the surface tree, and whether animation scaling has since
+	 * stretched its buffers past that clip. */
+	struct wlr_box surface_clip;
+	bool surface_scaled;
 	uint32_t bw;
 	uint32_t tags, oldtags;
 	bool dirty;
@@ -139,6 +145,11 @@ struct Client {
 	struct wlr_scene_tree *ov_card_tree; /* Overview card tree (root surface
 											plus all subsurface nodes). */
 	struct wl_list ov_card_surfaces;	 /* struct ov_card_surface list */
+	struct wlr_scene_tree *drag_card_tree;
+	struct wsov_live_effects *drag_card_effects;
+	struct wl_list drag_card_surfaces;
+	struct wlr_box drag_card_geom;
+	struct wlr_box drag_card_source_geom;
 
 	struct wlr_xdg_toplevel_decoration_v1 *decoration;
 	struct wl_listener foreign_activate_request;

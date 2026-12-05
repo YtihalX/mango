@@ -1,4 +1,5 @@
 #include "mango/workspace_overview/workspace_overview_internal.h"
+#include <wlr/types/wlr_alpha_modifier_v1.h>
 
 struct wsov_surface_render_data {
 	struct wlr_render_pass *pass;
@@ -216,10 +217,17 @@ void wsov_capture_bar_buffer(struct wsov_bar_item *item,
 		return;
 	int width = node->dst_width > 0 ? node->dst_width : node->buffer->width;
 	int height = node->dst_height > 0 ? node->dst_height : node->buffer->height;
+	struct wlr_fbox src_box = node->src_box;
+	if (wlr_fbox_empty(&src_box))
+		src_box = (struct wlr_fbox){0, 0, buffer->width, buffer->height};
+	if (!client_source_box_clamp(&src_box, buffer->width, buffer->height)) {
+		wlr_buffer_unlock(buffer);
+		return;
+	}
 	item->buffers[item->buffer_count++] = (struct wsov_bar_buffer){
 		.box = {lx, ly, width, height},
 		.buffer = buffer,
-		.src_box = node->src_box,
+		.src_box = src_box,
 		.dst_width = node->dst_width,
 		.dst_height = node->dst_height,
 		.transform = node->transform,
@@ -227,8 +235,25 @@ void wsov_capture_bar_buffer(struct wsov_bar_item *item,
 	};
 }
 
+void wsov_capture_bar_item(MangoBarDecoration *bar,
+						   struct wsov_bar_item *item) {
+	if (!bar || !item)
+		return;
+	memset(item, 0, sizeof(*item));
+	Client *owner = bar->node_data;
+	item->layer = owner ? client_target_layer(owner) : LyrTile;
+	if (owner && !bar->scene_buffer->buffer)
+		mango_bar_decoration_update(
+			bar, client_get_title(owner),
+			wsov.mon->wlr_output ? wsov.mon->wlr_output->scale : 1.0f);
+	wsov_capture_bar_rect(item, bar->border);
+	wsov_capture_bar_rect(item, bar->bg);
+	wsov_capture_bar_buffer(item, bar->scene_buffer);
+	wsov_capture_bar_buffer(item, bar->close_buffer);
+}
+
 void wsov_capture_bar(struct wsov_cell *cell, MangoBarDecoration *bar) {
-	if (!bar)
+	if (!cell || !bar)
 		return;
 	if (cell->bar_item_count == cell->bar_item_capacity) {
 		int capacity =
@@ -241,17 +266,7 @@ void wsov_capture_bar(struct wsov_cell *cell, MangoBarDecoration *bar) {
 		cell->bar_item_capacity = capacity;
 	}
 	struct wsov_bar_item *item = &cell->bar_items[cell->bar_item_count++];
-	memset(item, 0, sizeof(*item));
-	Client *owner = bar->node_data;
-	item->layer = owner ? client_target_layer(owner) : LyrTile;
-	if (owner && !bar->scene_buffer->buffer)
-		mango_bar_decoration_update(
-			bar, client_get_title(owner),
-			wsov.mon->wlr_output ? wsov.mon->wlr_output->scale : 1.0f);
-	wsov_capture_bar_rect(item, bar->border);
-	wsov_capture_bar_rect(item, bar->bg);
-	wsov_capture_bar_buffer(item, bar->scene_buffer);
-	wsov_capture_bar_buffer(item, bar->close_buffer);
+	wsov_capture_bar_item(bar, item);
 }
 
 void wsov_clear_cell_bars(struct wsov_cell *cell) {
@@ -376,7 +391,7 @@ void wsov_position_cell_items(struct wsov_cell *cell) {
 }
 
 void wsov_capture_workspace_tags(uint32_t tags) {
-	if (!workspace_overview_is_active() || wsov.cell_count <= 0)
+	if (!wsov_is_active() || wsov.cell_count <= 0)
 		return;
 	bool saved_capturing_layout = wsov.capturing_layout;
 	wsov.capturing_layout = true;
@@ -404,15 +419,6 @@ void wsov_capture_workspace_tags(uint32_t tags) {
 	sync_tag_ratio_state_from_clients(m, saved_curtag);
 	config.tag_gather = false;
 
-	Client *c;
-	wl_list_for_each(c, &server.clients, link) {
-		if (c->mon == m && !client_is_unmanaged(c) &&
-			(c->isglobal || (c->tags & selected))) {
-			c->wsov_hidden = false;
-			client_update_visibility(c);
-		}
-	}
-
 	for (int i = 0; i < wsov.cell_count; i++) {
 		struct wsov_cell *cell = &wsov.cells[i];
 		uint32_t tag = cell->tag;
@@ -437,13 +443,6 @@ void wsov_capture_workspace_tags(uint32_t tags) {
 	m->prevsel = saved_prevsel;
 	config.tag_gather = saved_tag_gather;
 
-	wl_list_for_each(c, &server.clients, link) {
-		if (c->mon == m && !client_is_unmanaged(c) &&
-			(c->isglobal || (c->tags & selected))) {
-			c->wsov_hidden = true;
-			client_update_visibility(c);
-		}
-	}
 	for (int i = 0; i < wsov.cell_count; i++) {
 		struct wsov_cell *cell = &wsov.cells[i];
 		if (selected & wsov_tag_bit(cell->tag))
@@ -620,6 +619,8 @@ void wsov_render_scene_buffer(struct wlr_scene_buffer *scene_buffer, int sx,
 		source_box = (struct wlr_fbox){0, 0, scene_buffer->buffer->width,
 									   scene_buffer->buffer->height};
 	}
+	if (!client_source_box_clamp(&source_box, texture->width, texture->height))
+		return;
 	struct wlr_color_primaries primaries = {0};
 	if (scene_surface)
 		wlr_color_primaries_from_named(&primaries, scene_buffer->primaries);
@@ -730,6 +731,14 @@ void wsov_render_client(struct wlr_render_pass *pass, struct wsov_cell *cell,
 												  render_scale_y))
 					   : 0;
 	bool live = wsov_item_is_live(cell, item);
+	bool shield = server.active_capture_count > 0 && c &&
+				  c->shield_when_capture;
+	struct wlr_box shield_box = {
+		.x = window_box.x + border_x,
+		.y = window_box.y + border_y,
+		.width = MANGO_MAX(0, window_box.width - 2 * border_x),
+		.height = MANGO_MAX(0, window_box.height - 2 * border_y),
+	};
 	if (!wsov_item_has_effect_border(cell, item)) {
 		wsov_add_rect(pass,
 					  (struct wlr_box){window_box.x, window_box.y,
@@ -759,8 +768,13 @@ void wsov_render_client(struct wlr_render_pass *pass, struct wsov_cell *cell,
 		return;
 	/* Live clients own their surface and effects. Only the frame and non-live
 	 * content belong in the offscreen cell buffer. */
-	if (live)
+	if (live) {
+		if (shield) {
+			wsov_add_rect(pass, shield_box, (float[4]){0, 0, 0, 1},
+						  WLR_RENDER_BLEND_MODE_NONE);
+		}
 		return;
+	}
 
 	pixman_region32_t clip;
 	int clip_w = MANGO_MAX(1, (int)lround(cell->buffer_w * buffer_scale));
@@ -784,6 +798,186 @@ void wsov_render_client(struct wlr_render_pass *pass, struct wsov_cell *cell,
 		wsov_render_scene_surfaces(scene, scene->node.x, scene->node.y, &data);
 	} else {
 		wsov_render_scene_surfaces(scene, 0, 0, &data);
+	}
+	if (shield) {
+		wsov_add_rect(pass, shield_box, (float[4]){0, 0, 0, 1},
+					  WLR_RENDER_BLEND_MODE_NONE);
+	}
+	pixman_region32_fini(&clip);
+}
+
+struct wsov_drag_surface_data {
+	struct wlr_render_pass *pass;
+	struct wsov_render_resources *resources;
+	struct wsov_item *item;
+	struct wlr_box content_box;
+	struct wlr_box client_clip;
+	pixman_region32_t *render_clip;
+	double scale_x;
+	double scale_y;
+};
+
+static void wsov_render_drag_surface(struct wlr_surface *surface, int sx,
+									 int sy, void *data) {
+	struct wsov_drag_surface_data *drag = data;
+	if (!surface || !surface->buffer || surface->current.width <= 0 ||
+		surface->current.height <= 0) {
+		return;
+	}
+
+	struct wlr_client_buffer *client_buffer = surface->buffer;
+	struct wlr_texture *texture = client_buffer ? client_buffer->texture : NULL;
+	bool owned = false;
+	if (!texture) {
+		texture =
+			wlr_texture_from_buffer(server.renderer, &surface->buffer->base);
+		owned = true;
+	}
+	if (!texture)
+		return;
+	if (!wsov_retain_texture(drag->resources, texture, owned)) {
+		if (owned)
+			wlr_texture_destroy(texture);
+		return;
+	}
+
+	struct wlr_box surface_bounds = {
+		.x = sx,
+		.y = sy,
+		.width = surface->current.width,
+		.height = surface->current.height,
+	};
+	struct wlr_box visible;
+	if (!wlr_box_intersection(&visible, &surface_bounds, &drag->client_clip))
+		return;
+
+	struct wlr_fbox surface_box = {
+		.x = visible.x - sx,
+		.y = visible.y - sy,
+		.width = visible.width,
+		.height = visible.height,
+	};
+	struct wlr_fbox src;
+	client_surface_get_source_box(surface, &surface_box, &src);
+	struct wlr_box dst = {
+		.x = drag->content_box.x +
+			 (int)lround((visible.x - drag->client_clip.x) * drag->scale_x),
+		.y = drag->content_box.y +
+			 (int)lround((visible.y - drag->client_clip.y) * drag->scale_y),
+		.width = MANGO_MAX(1, (int)lround(visible.width * drag->scale_x)),
+		.height = MANGO_MAX(1, (int)lround(visible.height * drag->scale_y)),
+	};
+	struct wlr_box dst_in_content;
+	if (!wlr_box_intersection(&dst_in_content, &dst, &drag->content_box))
+		return;
+
+	src.x += src.width * (dst_in_content.x - dst.x) / dst.width;
+	src.y += src.height * (dst_in_content.y - dst.y) / dst.height;
+	src.width *= (double)dst_in_content.width / dst.width;
+	src.height *= (double)dst_in_content.height / dst.height;
+	if (!client_source_box_clamp(&src, texture->width, texture->height))
+		return;
+
+	float alpha = CLAMP_FLOAT(
+		drag->item->client->opacity_animation.current_opacity, 0.0, 1.0);
+	const struct wlr_alpha_modifier_surface_v1_state *alpha_state =
+		wlr_alpha_modifier_v1_get_surface_state(surface);
+	if (alpha_state) {
+		alpha *= (float)alpha_state->multiplier / (float)UINT32_MAX;
+	}
+	struct wlr_linux_drm_syncobj_surface_v1_state *syncobj =
+		wlr_linux_drm_syncobj_v1_get_surface_state(surface);
+	wlr_render_pass_add_texture(
+		drag->pass, &(struct wlr_render_texture_options){
+						.texture = texture,
+						.src_box = src,
+						.dst_box = dst_in_content,
+						.alpha = &alpha,
+						.clip = drag->render_clip,
+						.transform = surface->current.transform,
+						.filter_mode = WLR_SCALE_FILTER_BILINEAR,
+						.blend_mode = WLR_RENDER_BLEND_MODE_PREMULTIPLIED,
+						.wait_timeline =
+							syncobj ? syncobj->acquire_timeline : NULL,
+						.wait_point = syncobj ? syncobj->acquire_point : 0,
+					});
+}
+
+void wsov_render_client_unclipped(struct wlr_render_pass *pass,
+								  struct wsov_cell *cell,
+								  struct wsov_item *item,
+								  struct wsov_render_resources *resources,
+								  double buffer_scale) {
+	Client *c = item->client;
+	int cell_x = cell->box.x + wsov_border_width();
+	int cell_y = cell->box.y + wsov_border_width();
+	double render_scale_x = item->render_scale_x * buffer_scale;
+	double render_scale_y = item->render_scale_y * buffer_scale;
+	struct wlr_box window_box = {
+		.x = (int)lround((item->box.x - cell_x) * buffer_scale),
+		.y = (int)lround((item->box.y - cell_y) * buffer_scale),
+		.width = (int)lround(item->box.width * buffer_scale),
+		.height = (int)lround(item->box.height * buffer_scale),
+	};
+
+	const float *frame_color =
+		c && c->border ? get_border_color(c) : config.bordercolor;
+	int border_x =
+		MANGO_MAX(1, (int)lround(item->border_width * render_scale_x));
+	int border_y =
+		MANGO_MAX(1, (int)lround(item->border_width * render_scale_y));
+	if (item->border_width <= 0) {
+		border_x = 0;
+		border_y = 0;
+	}
+	wsov_add_rect(pass,
+				  (struct wlr_box){window_box.x, window_box.y, window_box.width,
+								   border_y},
+				  frame_color, WLR_RENDER_BLEND_MODE_NONE);
+	wsov_add_rect(pass,
+				  (struct wlr_box){window_box.x,
+								   window_box.y + window_box.height - border_y,
+								   window_box.width, border_y},
+				  frame_color, WLR_RENDER_BLEND_MODE_NONE);
+	wsov_add_rect(pass,
+				  (struct wlr_box){window_box.x, window_box.y, border_x,
+								   window_box.height},
+				  frame_color, WLR_RENDER_BLEND_MODE_NONE);
+	wsov_add_rect(pass,
+				  (struct wlr_box){window_box.x + window_box.width - border_x,
+								   window_box.y, border_x, window_box.height},
+				  frame_color, WLR_RENDER_BLEND_MODE_NONE);
+
+	struct wlr_box client_clip;
+	wsov_live_client_clip(c, &client_clip);
+	if (client_clip.width <= 0 || client_clip.height <= 0)
+		return;
+
+	struct wlr_box content_box = {
+		.x = window_box.x + border_x,
+		.y = window_box.y + border_y,
+		.width = MANGO_MAX(1, window_box.width - 2 * border_x),
+		.height = MANGO_MAX(1, window_box.height - 2 * border_y),
+	};
+	pixman_region32_t clip;
+	pixman_region32_init_rect(
+		&clip, 0, 0, MANGO_MAX(1, (int)lround(cell->buffer_w * buffer_scale)),
+		MANGO_MAX(1, (int)lround(cell->buffer_h * buffer_scale)));
+	struct wsov_drag_surface_data drag = {
+		.pass = pass,
+		.resources = resources,
+		.item = item,
+		.content_box = content_box,
+		.client_clip = client_clip,
+		.render_clip = &clip,
+		.scale_x = (double)content_box.width / client_clip.width,
+		.scale_y = (double)content_box.height / client_clip.height,
+	};
+	wlr_surface_for_each_surface(client_surface(c), wsov_render_drag_surface,
+								 &drag);
+	if (server.active_capture_count > 0 && c && c->shield_when_capture) {
+		wsov_add_rect(pass, content_box, (float[4]){0, 0, 0, 1},
+					  WLR_RENDER_BLEND_MODE_NONE);
 	}
 	pixman_region32_fini(&clip);
 }
@@ -829,6 +1023,8 @@ void wsov_render_bar_item_at(struct wlr_render_pass *pass,
 		struct wlr_fbox src = snapshot->src_box;
 		if (src.width <= 0 || src.height <= 0)
 			src = (struct wlr_fbox){0, 0, buffer_w, buffer_h};
+		if (!client_source_box_clamp(&src, texture->width, texture->height))
+			continue;
 		int dst_w = snapshot->dst_width > 0 ? snapshot->dst_width : buffer_w;
 		int dst_h = snapshot->dst_height > 0 ? snapshot->dst_height : buffer_h;
 		float alpha = snapshot->opacity;
@@ -1029,7 +1225,7 @@ bool wsov_render_cell(struct wsov_cell *cell, double buffer_scale) {
 }
 
 bool wsov_refresh_animated_cells(void) {
-	if (!workspace_overview_is_active())
+	if (!wsov_is_active())
 		return false;
 
 	bool any_animated = false;
@@ -1104,13 +1300,19 @@ bool wsov_render_dirty_cells(bool apply_camera) {
 }
 
 void wsov_flush_dirty_cells(void *data) {
-	(void)data;
+	struct wsov_state *state = data;
+	if (!state)
+		return;
+	struct wsov_state *previous = wsov_current;
+	wsov_current = state;
 	wsov.render_idle = NULL;
-	if (!workspace_overview_is_active() || wsov.closing)
-		return;
+	if (!workspace_overview_is_active_on(wsov.mon) || wsov.closing)
+		goto out;
 	if (wsov.animating || wsov.layout_animating || wsov.scroll_animating)
-		return;
+		goto out;
 	wsov_render_dirty_cells(true);
+out:
+	wsov_leave_state(previous);
 }
 
 void wsov_schedule_dirty_render(void) {
@@ -1118,10 +1320,10 @@ void wsov_schedule_dirty_render(void) {
 		return;
 	if (wsov.render_idle)
 		return;
-	wsov.render_idle =
-		wl_event_loop_add_idle(server.event_loop, wsov_flush_dirty_cells, NULL);
+	wsov.render_idle = wl_event_loop_add_idle(
+		server.event_loop, wsov_flush_dirty_cells, wsov_current);
 	if (!wsov.render_idle)
-		wsov_flush_dirty_cells(NULL);
+		wsov_flush_dirty_cells(wsov_current);
 }
 
 void wsov_cancel_scheduled_render(void) {
@@ -1135,6 +1337,22 @@ void wsov_render_all(void) {
 	double buffer_scale = wsov_output_scale();
 	for (int i = 0; i < wsov.cell_count; i++)
 		wsov_render_cell(&wsov.cells[i], buffer_scale);
+}
+
+void workspace_overview_refresh_capture_shields(void) {
+	if (!wsov_is_active())
+		return;
+
+	for (int i = 0; i < wsov.cell_count; i++) {
+		wsov.cells[i].contents_dirty = true;
+		wsov.cells[i].foreground_dirty = true;
+	}
+	wsov_mark_live_layout_dirty();
+	wsov_render_all();
+	wsov_apply_camera(wsov.progress);
+	if (wsov.mon) {
+		wlr_output_schedule_frame(wsov.mon->wlr_output);
+	}
 }
 
 void wsov_render_tags(uint32_t tags) {

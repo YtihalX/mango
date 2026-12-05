@@ -14,6 +14,7 @@
 
 struct TagTabState;
 struct TagRatioState;
+struct wsov_state;
 
 #define INSIDEMON(A)                                                           \
 	(A->geom.x >= A->mon->m.x && A->geom.y >= A->mon->m.y &&                   \
@@ -38,6 +39,7 @@ struct Monitor {
 	struct wl_listener request_state;
 	uint64_t frame_serial;		/* Incremented for every output frame. */
 	uint64_t last_resize_frame; /* Last frame that applied a resize. */
+	bool resize_ignore_skip_frame; /* Present the frame after a tile resize. */
 	struct wl_listener destroy_lock_surface;
 	struct wl_listener commit_lock_surface;
 	struct wlr_session_lock_surface_v1 *lock_surface;
@@ -66,6 +68,8 @@ struct Monitor {
 	Client *sel, *prevsel;
 	int32_t isoverview;
 	bool is_ws_overview;
+	bool overview_input_blocked;
+	struct wsov_state *workspace_overview;
 	WorkspaceOverviewScope workspace_overview_scope;
 	int32_t is_jump_mode;
 	int32_t is_in_hotarea;

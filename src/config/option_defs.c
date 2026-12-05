@@ -426,8 +426,6 @@ bool parse_option(Config *config, char *key, char *value, int line_number) {
 		config->float_full_to_top = atoi(value);
 	} else if (strcmp(key, "drag_tile_to_tile") == 0) {
 		config->drag_tile_to_tile = atoi(value);
-	} else if (strcmp(key, "drag_tile_small") == 0) {
-		config->drag_tile_small = atoi(value);
 	} else if (strcmp(key, "swipe_min_threshold") == 0) {
 		config->swipe_min_threshold = atoi(value);
 	} else if (strcmp(key, "gesture_live") == 0) {
@@ -2551,8 +2549,15 @@ bool parse_option(Config *config, char *key, char *value, int line_number) {
 		trim_whitespace(arg_value5);
 
 		binding->mod = parse_mod(mod_str);
-		binding->motion = parse_direction(motion_str);
+		binding->motion = parse_gesture_direction(motion_str);
 		binding->fingers_count = atoi(fingers_count_str);
+		if (binding->motion == UNDIR) {
+			mango_error(false, WLR_ERROR,
+						"Invalid gesturebind direction: "
+						"\033[1m\033[31m%s\033[0m\n",
+						motion_str);
+			return false;
+		}
 		binding->arg.i = 0;
 		binding->arg.i2 = 0;
 		binding->arg.f = 0.0f;
@@ -2715,7 +2720,6 @@ void set_value_default() {
 	config.monocle_no_radius = 0;
 	config.snap_distance = 30;
 	config.drag_tile_to_tile = 1;
-	config.drag_tile_small = 1;
 	config.enable_floating_snap = 0;
 	config.float_full_to_top = 0;
 	config.swipe_min_threshold = 1;
@@ -3075,7 +3079,6 @@ void override_config(void) {
 		CLAMP_INT(config.xwayland_ignore_scale, 0, 1);
 	config.syncobj_enable = CLAMP_INT(config.syncobj_enable, 0, 1);
 	config.drag_tile_to_tile = CLAMP_INT(config.drag_tile_to_tile, 0, 1);
-	config.drag_tile_small = CLAMP_INT(config.drag_tile_small, 0, 1);
 	config.allow_tearing = CLAMP_INT(config.allow_tearing, 0, 2);
 	config.hdr_depth = CLAMP_INT(config.hdr_depth, 0, 2);
 	config.allow_shortcuts_inhibit =

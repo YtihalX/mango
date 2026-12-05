@@ -4,11 +4,16 @@
 #include "mango/common/server.h"
 #include "mango/common/util.h"
 #include "mango/data/static_keymap.h"
+#include "mango/animation/layer.h"
 #include "mango/input/pointer.h"
+#include "mango/input/seat.h"
 #include "mango/layout/arrange.h"
 #include "mango/manage/client.h"
+#include "mango/manage/drag_drop.h"
 #include "mango/manage/layer.h"
 #include "mango/manage/monitor.h"
+#include "mango/overview/overview.h"
+#include "mango/workspace_overview/workspace_overview.h"
 
 #include <ctype.h>
 #include <drm_fourcc.h>
@@ -44,6 +49,36 @@ struct capture_session_tracker {
 	struct wl_listener session_destroy;
 	struct wlr_ext_image_copy_capture_session_v1 *session;
 };
+
+static void refresh_capture_shields(void) {
+	Client *c;
+	wl_list_for_each(c, &server.clients, link) {
+		if (!c->shield_when_capture || c->iskilling || !c->mon) {
+			continue;
+		}
+		arrange(c->mon, false, false);
+		if (client_drag_card_active(c)) {
+			client_drag_card_layout(c);
+		}
+		if (c->ov_card_tree) {
+			overview_layout_card(c);
+		}
+	}
+
+	Monitor *m;
+	wl_list_for_each(m, &server.monitors, link) {
+		for (int32_t i = 0; i < 4; i++) {
+			LayerSurface *l;
+			wl_list_for_each(l, &m->layers[i], link) {
+				if (l->shield_when_capture && l->mapped) {
+					layer_draw_shield(l);
+					wlr_output_schedule_frame(m->wlr_output);
+				}
+			}
+		}
+	}
+	workspace_overview_refresh_capture_shields();
+}
 
 static const LayoutMapping layout_mappings[] = {
 	{"English (US)", "us"},
@@ -460,7 +495,7 @@ void handle_idle_inhibitor_destroy(struct wl_listener *listener, void *data) {
 }
 
 void session_lock_cleanup(SessionLock *lock, int32_t unlock) {
-	wlr_seat_keyboard_notify_clear_focus(server.seat);
+	mango_seat_keyboard_notify_clear_focus(server.seat);
 	server.session_locked = !unlock;
 
 	if (unlock && server.locked_bg->node.enabled) {
@@ -560,6 +595,8 @@ void handle_new_foreign_toplevel_capture_request(struct wl_listener *listener,
 	struct wlr_ext_foreign_toplevel_image_capture_source_manager_v1_request
 		*request = data;
 	Client *c = request->toplevel_handle->data;
+	if (!c || !c->image_capture_scene)
+		return;
 
 	if (c->shield_when_capture)
 		return;
@@ -585,12 +622,7 @@ void handle_session_destroy(struct wl_listener *listener, void *data) {
 	server.active_capture_count--;
 	wl_list_remove(&tracker->session_destroy.link);
 
-	Client *c = NULL;
-	wl_list_for_each(c, &server.clients, link) {
-		if (c->shield_when_capture && !c->iskilling && VISIBLEON(c, c->mon)) {
-			arrange(c->mon, false, false);
-		}
-	}
+	refresh_capture_shields();
 
 	mango_error(true, WLR_DEBUG, "Capture session ended, active count: %d",
 				server.active_capture_count);
@@ -695,12 +727,7 @@ void handle_ext_image_copy_capture_new_session(struct wl_listener *listener,
 
 	server.active_capture_count++;
 
-	Client *c = NULL;
-	wl_list_for_each(c, &server.clients, link) {
-		if (c->shield_when_capture && !c->iskilling && VISIBLEON(c, c->mon)) {
-			arrange(c->mon, false, false);
-		}
-	}
+	refresh_capture_shields();
 
 	mango_error(true, WLR_DEBUG,
 				"New capture session started, active count: %d",

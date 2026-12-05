@@ -619,6 +619,10 @@ static void scene_snapshot_clip_buffer(struct wlr_scene_buffer *buffer,
 		.width = (sx1 - sx0) * src_width,
 		.height = (sy1 - sy0) * src_height,
 	};
+	if (!client_buffer_clamp_source_box(buffer, &clipped_src)) {
+		wlr_scene_node_set_enabled(&buffer->node, false);
+		return;
+	}
 	wlr_scene_buffer_set_source_box(buffer, &clipped_src);
 }
 

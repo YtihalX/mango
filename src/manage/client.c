@@ -1,5 +1,6 @@
 #include "mango/manage/client.h"
 #include "mango/animation/client.h"
+#include "mango/manage/drag_drop.h"
 #include "mango/common/input-event-codes.h"
 #include "mango/common/log.h"
 #include "mango/common/scene_node.h"
@@ -11,6 +12,7 @@
 #include "mango/ext-protocol/text-input.h"
 #include "mango/input/keyboard.h"
 #include "mango/input/pointer.h"
+#include "mango/input/seat.h"
 #include "mango/ipc/ipc.h"
 #include "mango/layout/arrange.h"
 #include "mango/layout/dwindle.h"
@@ -362,7 +364,7 @@ int32_t client_is_unmanaged(Client *c) {
 }
 void client_notify_enter(struct wlr_surface *s, struct wlr_keyboard *kb) {
 	if (!kb) {
-		wlr_seat_keyboard_notify_enter(server.seat, s, NULL, 0, NULL);
+		mango_seat_keyboard_notify_enter(server.seat, s, NULL, 0, NULL);
 		return;
 	}
 
@@ -374,8 +376,8 @@ void client_notify_enter(struct wlr_surface *s, struct wlr_keyboard *kb) {
 		if (!keyboard_is_bound_key(kb->keycodes[i] + 8))
 			keys[num_keys++] = kb->keycodes[i];
 	}
-	wlr_seat_keyboard_notify_enter(server.seat, s, keys, num_keys,
-								   &kb->modifiers);
+	mango_seat_keyboard_notify_enter(server.seat, s, keys, num_keys,
+									 &kb->modifiers);
 }
 
 void client_send_close(Client *c) {
@@ -2301,6 +2303,13 @@ void init_client_properties(Client *c) {
 	overview_destroy_card(c);
 	c->ov_card_tree = NULL;
 	wl_list_init(&c->ov_card_surfaces);
+	client_drag_card_cancel(c);
+	c->drag_card_tree = NULL;
+	c->drag_card_effects = NULL;
+	memset(&c->drag_card_geom, 0, sizeof(c->drag_card_geom));
+	memset(&c->drag_card_source_geom, 0,
+		   sizeof(c->drag_card_source_geom));
+	wl_list_init(&c->drag_card_surfaces);
 	c->force_render = 0;
 	c->activation_bypass = 0;
 	c->scroller_proportion_single = 0.0f;
@@ -2330,6 +2339,9 @@ void init_client_properties(Client *c) {
 	c->image_capture_scene_surface = NULL;
 	c->image_capture_tree = NULL;
 	c->image_capture_source = NULL;
+	c->shield = NULL;
+	c->drag_card_shield = NULL;
+	c->overview_card_shield = NULL;
 
 	wl_list_init(&c->link);
 	wl_list_init(&c->flink);
@@ -2471,8 +2483,10 @@ void handle_client_map(struct wl_listener *listener, void *data) {
 	wlr_scene_node_lower_to_bottom(&c->shadow->node);
 	wlr_scene_node_set_enabled(&c->shadow->node, true);
 
-	c->shield =
-		wlr_scene_rect_create(c->scene, 0, 0, (float[4]){0, 0, 0, 0xff});
+	c->shield = wlr_scene_rect_create(c->scene, 0, 0,
+									  (float[4]){0, 0, 0, 0xff});
+	/* Keep the shield input-active: node_at_point() resolves this rect back to
+	 * the owning client instead of letting hit testing skip to lower nodes. */
 	wlr_scene_node_lower_to_bottom(&c->shield->node);
 	wlr_scene_node_set_enabled(&c->shield->node, false);
 
@@ -2655,14 +2669,16 @@ void handle_client_unmap(struct wl_listener *listener, void *data) {
 	 */
 	Client *c = wl_container_of(listener, c, unmap);
 	Monitor *m = NULL;
+	Monitor *unmapped_mon = c->mon;
 	Client *nextfocus = NULL;
 	/* Capture this before removing c: the generic unmap path keeps using the
 	 * now-empty active tag and can otherwise clear the overview selection. */
 	bool wsov_active_workspace_emptied =
-		c->mon && c->mon->is_ws_overview &&
+		unmapped_mon && unmapped_mon->is_ws_overview &&
 		workspace_overview_active_workspace_will_empty(c);
 	c->iskilling = 1;
 	animation_cancel_client(c);
+	client_drag_card_cancel(c);
 	switcher_remove_client(c);
 	struct ScrollerStackNode *target_node =
 		c->mon ? find_scroller_node(
@@ -2701,6 +2717,7 @@ void handle_client_unmap(struct wl_listener *listener, void *data) {
 	if (c == server.grab_client) {
 		server.cursor_mode = CurNormal;
 		server.grab_client = NULL;
+		server.grab_button = 0;
 		if (server.drop_client) {
 			server.drop_client->enable_drop_area_draw = false;
 			client_set_drop_area(server.drop_client);
@@ -2821,6 +2838,9 @@ void handle_client_unmap(struct wl_listener *listener, void *data) {
 	if (c->image_capture_scene) {
 		wlr_scene_node_destroy(&c->image_capture_scene->tree.node);
 		c->image_capture_scene = NULL;
+		c->image_capture_tree = NULL;
+		c->image_capture_scene_surface = NULL;
+		c->image_capture_source = NULL;
 	}
 
 	init_client_properties(c);
@@ -2828,7 +2848,8 @@ void handle_client_unmap(struct wl_listener *listener, void *data) {
 	wlr_scene_node_destroy(&c->scene->node);
 	/* This must run after client_set_monitor() and the generic focus cleanup.
 	 */
-	workspace_overview_client_unmapped(c, wsov_active_workspace_emptied);
+	workspace_overview_client_unmapped(c, unmapped_mon,
+									   wsov_active_workspace_emptied);
 	printstatus(IPC_WATCH_ARRANGGE);
 	pointer_process_motion(0, NULL, 0, 0, 0, 0);
 }
@@ -2837,6 +2858,7 @@ void handle_client_destroy(struct wl_listener *listener, void *data) {
 	/* Called when the xdg_toplevel is destroyed. */
 	Client *c = wl_container_of(listener, c, destroy);
 	animation_cancel_client(c);
+	client_drag_card_cancel(c);
 	wl_list_remove(&c->destroy.link);
 	wl_list_remove(&c->set_title.link);
 	wl_list_remove(&c->fullscreen.link);
@@ -3075,7 +3097,8 @@ void client_set_opacity(Client *c, double opacity) {
 }
 
 void client_ensure_constraint(Client *c) {
-	if (!c || !client_surface(c)) {
+	if (!c || !client_surface(c) ||
+		mango_overview_blocks_client_input_on(c->mon)) {
 		return;
 	}
 	struct wlr_pointer_constraint_v1 *constraint;
@@ -3241,7 +3264,7 @@ void client_focus(Client *c, int32_t lift) {
 
 		// clear text input focus state
 		mango_im_relay_set_focus(server.input_method_relay, NULL);
-		wlr_seat_keyboard_notify_clear_focus(server.seat);
+		mango_seat_keyboard_notify_clear_focus(server.seat);
 		check_vrr_enable(c);
 		if (server.active_constraint) {
 			pointer_constrain_cursor(NULL);
@@ -4440,6 +4463,9 @@ bool client_should_visible(Client *c) {
 		return false;
 
 	if (c->wsov_hidden)
+		return false;
+
+	if (c->drag_card_tree)
 		return false;
 
 	if (c->snapshot_temp_visible)

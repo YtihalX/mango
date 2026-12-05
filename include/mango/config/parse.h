@@ -427,7 +427,6 @@ typedef struct {
 	int32_t enable_floating_snap;
 	int32_t float_full_to_top;
 	int32_t drag_tile_to_tile;
-	int32_t drag_tile_small;
 	uint32_t swipe_min_threshold;
 	int32_t gesture_live;
 	uint32_t gesture_swipe_distance;
@@ -718,6 +717,8 @@ void parse_bind_flags(const char *str, KeyBinding *kb);
 int32_t parse_circle_direction(const char *str);
 
 int32_t parse_direction(const char *str);
+
+int32_t parse_gesture_direction(const char *str);
 
 int32_t parse_monitor_arg(const char *str);
 

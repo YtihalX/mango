@@ -1,4 +1,5 @@
 #include "mango/input/keyboard.h"
+#include "mango/input/seat.h"
 #include "ctype.h"
 #include "mango/common/log.h"
 #include "mango/common/server.h"
@@ -252,10 +253,10 @@ bool keyboard_process_global_keypress(struct wlr_surface *last_surface,
 						(r->id && regex_match(r->id, appid) && r->title &&
 						 regex_match(r->title, title))) {
 						reset = true;
-						wlr_seat_keyboard_enter(server.seat, client_surface(c),
-												keycodes, 0,
-												&keyboard->modifiers);
-						wlr_seat_keyboard_send_key(
+						mango_seat_keyboard_enter(server.seat, client_surface(c),
+												  keycodes, 0,
+												  &keyboard->modifiers);
+						mango_seat_keyboard_send_key(
 							server.seat, event->time_msec, event->keycode,
 							event->state);
 						goto done;
@@ -267,8 +268,8 @@ bool keyboard_process_global_keypress(struct wlr_surface *last_surface,
 
 done:
 	if (reset)
-		wlr_seat_keyboard_enter(server.seat, last_surface, keycodes, 0,
-								&keyboard->modifiers);
+		mango_seat_keyboard_enter(server.seat, last_surface, keycodes, 0,
+								  &keyboard->modifiers);
 	return reset;
 }
 
@@ -736,7 +737,8 @@ void handle_keyboard_key(struct wl_listener *listener, void *data) {
 
 	int32_t handled = 0;
 	uint32_t mods = wlr_keyboard_get_modifiers(group->keyboard);
-	bool wsov_active = !server.session_locked && workspace_overview_is_active();
+	bool wsov_active = !server.session_locked &&
+					   workspace_overview_is_active_on(server.selected_monitor);
 	bool wsov_intercepts_keyboard = wsov_active && !server.exclusive_focus;
 
 	wlr_idle_notifier_v1_notify_activity(server.idle_notifier, server.seat);
@@ -793,24 +795,28 @@ void handle_keyboard_key(struct wl_listener *listener, void *data) {
 		handled = 1;
 	}
 
-	/* Configured shortcuts keep priority while the workspace overview is open.
-	 * Only unmodified keys which did not match a binding act as navigation. */
-	if (wsov_intercepts_keyboard && !handled &&
-		event->state == WL_KEYBOARD_KEY_STATE_PRESSED && CLEANMASK(mods) == 0) {
-		for (i = 0; i < nsyms; i++) {
-			if (workspace_overview_handle_key(syms[i])) {
-				handled = 1;
-				break;
-			}
-		}
-	}
-
 	/* The workspace overview is modal. Presses which are not bindings and
 	 * are not handled by its navigation must not leak to a hidden client.
 	 * Mark the press so its matching release is swallowed without changing
 	 * the normal handling of keys which were already held before entry. */
 	if (wsov_intercepts_keyboard &&
 		event->state == WL_KEYBOARD_KEY_STATE_PRESSED) {
+		/* Mark before navigation can move focus. client_notify_enter() excludes
+		 * consumed keycodes, so the held navigation key is not replayed to the
+		 * newly focused client. */
+		keyboard_mark_bound_key(keycode);
+
+		/* Configured shortcuts keep priority while the workspace overview is
+		 * open. Only unmodified keys which did not match a binding navigate. */
+		if (!handled && CLEANMASK(mods) == 0) {
+			for (i = 0; i < nsyms; i++) {
+				if (workspace_overview_handle_key(syms[i])) {
+					handled = 1;
+					break;
+				}
+			}
+		}
+
 		server.last_hold_keycode = 0;
 		group->nsyms = 0;
 		wl_event_source_timer_update(group->key_repeat_source, 0);
@@ -860,7 +866,7 @@ void handle_keyboard_key(struct wl_listener *listener, void *data) {
 #endif
 		;
 	/* passed keys don't get repeated */
-	if (!workspace_overview_is_active() && pass && syms)
+	if (!wsov_active && pass && syms)
 		hit_global = keyboard_process_global_keypress(
 			last_surface, group->keyboard, event, mods, syms[0], keycode);
 
@@ -879,8 +885,8 @@ void handle_keyboard_key(struct wl_listener *listener, void *data) {
 			group->prev_seat_keyboard = active;
 		wlr_seat_set_keyboard(server.seat, group->keyboard);
 		/* Pass unhandled keycodes along to the client. */
-		wlr_seat_keyboard_notify_key(server.seat, event->time_msec,
-									 event->keycode, event->state);
+		mango_seat_keyboard_notify_key(server.seat, event->time_msec,
+									   event->keycode, event->state);
 	}
 }
 
@@ -908,8 +914,8 @@ void handle_keyboard_modifiers(struct wl_listener *listener, void *data) {
 			group->prev_seat_keyboard = active;
 		wlr_seat_set_keyboard(server.seat, group->keyboard);
 		/* Send modifiers to the client. */
-		wlr_seat_keyboard_notify_modifiers(server.seat,
-										   &group->keyboard->modifiers);
+		mango_seat_keyboard_notify_modifiers(server.seat,
+											 &group->keyboard->modifiers);
 	}
 
 	xkb_layout_index_t current = xkb_state_serialize_layout(
@@ -988,7 +994,7 @@ void reset_keyboard_layout(void) {
 
 	// Update seat
 	wlr_seat_set_keyboard(server.seat, keyboard);
-	wlr_seat_keyboard_notify_modifiers(server.seat, &keyboard->modifiers);
+	mango_seat_keyboard_notify_modifiers(server.seat, &keyboard->modifiers);
 
 	InputDevice *id;
 	wl_list_for_each(id, &server.input_devices, link) {

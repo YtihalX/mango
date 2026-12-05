@@ -93,6 +93,7 @@ struct wsov_live_client {
 	Client *client;
 	struct wlr_scene_tree *tree;
 	struct wsov_live_effects *effects;
+	struct wlr_scene_rect *shield;
 };
 
 struct wsov_bar_rect {
@@ -131,6 +132,7 @@ struct wsov_render_resources {
 
 struct wsov_layer_preview {
 	struct wlr_scene_buffer *node;
+	struct wlr_scene_rect *shield;
 	LayerSurface *layer;
 	int workspace_x;
 	int workspace_y;
@@ -215,6 +217,7 @@ struct wsov_state {
 	struct wl_listener frame;
 	struct wl_event_source *render_idle;
 	struct wl_event_source *rebuild_idle;
+	struct wl_event_source *destroy_idle;
 
 	bool animating;
 	bool closing;
@@ -239,6 +242,7 @@ struct wsov_state {
 
 	bool pressed;
 	bool moved;
+	bool scroller_focus_lock;
 	bool has_drag_client;
 	uint32_t source_tag;
 	uint32_t target_tag;
@@ -249,20 +253,21 @@ struct wsov_state {
 	int drag_start_y;
 	int drag_grab_x;
 	int drag_grab_y;
-	int drag_source_width;
-	int drag_source_height;
 	int drag_preview_x;
 	int drag_preview_y;
-	struct wlr_scene_buffer *drag_buffer;
+	struct wlr_scene_tree *drag_tree;
+	struct wlr_scene_buffer *drag_group_bar;
+	struct wlr_buffer *drag_group_bar_buffer;
+	int drag_group_bar_height;
 	int drag_width;
 	int drag_height;
-	int drag_bar_height;
 	struct wlr_scene_rect *drop_fill;
 	bool drop_indicator_visible;
 	bool drag_floating_changed;
 	bool drag_was_floating;
 	bool drag_was_drag_to_tile;
-	struct wlr_box drag_saved_float_geom;
+	bool drag_was_fullscreen;
+	bool drag_was_maximizescreen;
 
 	/* Primary workspace-strip coordinate shown at the viewport origin. */
 	double scroll_offset;
@@ -287,7 +292,20 @@ struct wsov_camera_view {
 	double scale_y;
 };
 
-extern struct wsov_state wsov;
+/*
+ * Workspace overview state is allocated per monitor.  The implementation keeps
+ * the currently dispatched instance behind this pointer so the existing scene
+ * code can keep using wsov.<field>; every public event entry point selects the
+ * instance belonging to its monitor before touching that state.
+ */
+extern struct wsov_state *wsov_current;
+#define wsov (*wsov_current)
+
+struct wsov_state *wsov_enter_state(Monitor *m);
+void wsov_leave_state(struct wsov_state *previous);
+bool wsov_is_active(void);
+struct wsov_state *wsov_pressed_state(void);
+struct wsov_state *wsov_pointer_state(double x, double y);
 
 struct wsov_background_effects *
 wsov_background_effects_create(struct wlr_scene_tree *parent, int width,
@@ -419,6 +437,8 @@ void wsov_capture_bar_rect(struct wsov_bar_item *item,
 						   struct wlr_scene_rect *rect);
 void wsov_capture_bar_buffer(struct wsov_bar_item *item,
 							 struct wlr_scene_buffer *node);
+void wsov_capture_bar_item(MangoBarDecoration *bar,
+						   struct wsov_bar_item *item);
 void wsov_capture_bar(struct wsov_cell *cell, MangoBarDecoration *bar);
 void wsov_clear_cell_bars(struct wsov_cell *cell);
 void wsov_draw_group_bar_for_capture(Client *c);
@@ -429,6 +449,7 @@ void wsov_position_cell_items(struct wsov_cell *cell);
 void wsov_live_client_clip(Client *c, struct wlr_box *clip);
 void wsov_layout_live_projection_impl(void);
 void wsov_layout_live_projection(void);
+void wsov_layout_drag_live_projection(void);
 void wsov_mark_live_layout_dirty(void);
 void wsov_flush_live_layout(void);
 void workspace_overview_prepare_output_frame(Monitor *m);
@@ -452,6 +473,11 @@ void wsov_render_client(struct wlr_render_pass *pass, struct wsov_cell *cell,
 						struct wsov_item *item,
 						struct wsov_render_resources *resources,
 						double buffer_scale);
+void wsov_render_client_unclipped(struct wlr_render_pass *pass,
+								  struct wsov_cell *cell,
+								  struct wsov_item *item,
+								  struct wsov_render_resources *resources,
+								  double buffer_scale);
 bool wsov_scene_node_layout_coords(struct wlr_scene_node *node, int *x, int *y);
 void wsov_render_bar_item_at(struct wlr_render_pass *pass,
 							 struct wsov_bar_item *item,
@@ -498,7 +524,10 @@ void wsov_update_scroll_animation(void);
 double wsov_scroll_stride(void);
 bool wsov_step_scroll_workspaces(int32_t direction, uint32_t count);
 void wsov_apply_scroll_wheel(double notches, uint32_t time_msec);
-void wsov_update_drag_scroll(double x, double y);
+void wsov_update_drag_scroll(Client *c, double x, double y);
+void wsov_update_drag_scroll_on(struct wsov_state *state, Client *c, double x,
+								double y);
+void wsov_clear_drag_scroll_except(struct wsov_state *keep);
 bool wsov_advance_drag_scroll(void);
 void wsov_scroll_to_target(void);
 void wsov_animate_scroll_to_final_target(void);
@@ -513,11 +542,11 @@ void wsov_update_layout_animation(void);
 void wsov_apply_camera(double progress);
 void wsov_destroy_cells(void);
 bool wsov_create_cells(void);
-void wsov_destroy_drag_buffer(void);
+void wsov_destroy_drag_live(void);
 void wsov_begin_drag_floating(Client *c);
 void wsov_restore_drag_floating(void);
-bool wsov_capture_drag_group_bars(Client *c, struct wsov_cell *bars);
-bool wsov_create_drag_buffer(struct wsov_item *item);
+bool wsov_begin_drag_live(struct wsov_item *item, double cursor_x,
+						  double cursor_y);
 void wsov_cancel_drag(void);
 uint32_t wsov_active_camera_tag(void);
 struct wsov_cell *wsov_target_cell(void);
@@ -542,6 +571,10 @@ void wsov_activate_target_tag(void);
 int32_t toggle_workspace_overview(const Arg *arg);
 int32_t enter_workspace_overview(const Arg *arg);
 int32_t leave_workspace_overview(const Arg *arg);
+bool workspace_overview_gesture_begin(Monitor *m, bool closing);
+void workspace_overview_gesture_set_progress(Monitor *m, double progress);
+void workspace_overview_gesture_finish(Monitor *m, bool closing);
+void workspace_overview_gesture_cancel(Monitor *m, bool closing);
 void wsov_sloppy_focus_at(double x, double y);
 void workspace_overview_handle_motion(double x, double y);
 bool wsov_item_is_drop_target(const struct wsov_item *item);
@@ -553,6 +586,8 @@ bool wsov_get_drop_target(double x, double y, struct wsov_cell **cell_out,
 void wsov_hide_drop_indicator(void);
 void wsov_update_drop_indicator(double x, double y);
 void wsov_place_floating(Client *c, struct wsov_cell *cell);
+bool wsov_position_drag(double x, double y);
+bool wsov_position_drag_on_scene(double x, double y);
 void wsov_finish_drop(double x, double y);
 bool workspace_overview_handle_button(
 	const struct wlr_pointer_button_event *event);
@@ -569,7 +604,8 @@ void workspace_overview_client_tags_changed(Client *c);
 void workspace_overview_client_title_changed(Client *c);
 void workspace_overview_client_stack_changed(Client *c);
 void workspace_overview_layout_changed(Monitor *m);
-void workspace_overview_client_unmapped(Client *c, bool activate_target);
+void workspace_overview_client_unmapped(Client *c, Monitor *m,
+										bool activate_target);
 void workspace_overview_monitor_destroy(Monitor *m);
 void workspace_overview_monitor_changed(Monitor *m);
 void workspace_overview_reload(void);

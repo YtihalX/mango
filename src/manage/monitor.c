@@ -673,6 +673,8 @@ void handle_new_output(struct wl_listener *listener, void *data) {
 	m = wlr_output->data = ecalloc(1, sizeof(*m));
 	wlr_output_state_init(&m->pending);
 	m->frame_serial = 1;
+	m->last_resize_frame = 0;
+	m->resize_ignore_skip_frame = false;
 
 	m->iscleanuping = false;
 	m->skip_frame_timeout =
@@ -707,6 +709,7 @@ void handle_new_output(struct wl_listener *listener, void *data) {
 	m->special_gappoh = config.special_gappoh;
 	m->special_gappov = config.special_gappov;
 	m->isoverview = 0;
+	m->overview_input_blocked = false;
 	m->workspace_overview_scope = ALL_WORKSPACE;
 	m->sel = NULL;
 	m->is_in_hotarea = 0;
@@ -1410,6 +1413,7 @@ void handle_output_frame(struct wl_listener *listener, void *data) {
 	struct timespec now;
 	bool force_render = false;
 	bool resizing_on_this_mon = false;
+	bool resize_ignore_skip_frame;
 
 	if (server.session && !server.session->active) {
 		return;
@@ -1419,6 +1423,8 @@ void handle_output_frame(struct wl_listener *listener, void *data) {
 		return;
 
 	m->frame_serial++;
+	resize_ignore_skip_frame = m->resize_ignore_skip_frame;
+	m->resize_ignore_skip_frame = false;
 
 	wl_list_for_each(c, &server.clients, link) {
 		if (c->force_render && c->mon == m && !c->scene->node.enabled)
@@ -1430,7 +1436,7 @@ void handle_output_frame(struct wl_listener *listener, void *data) {
 	}
 
 	if (!config.animations && !server.grab_client && !force_render &&
-		resizing_on_this_mon) {
+		resizing_on_this_mon && !resize_ignore_skip_frame) {
 		monitor_check_skip_frame_timeout(m);
 		goto skip;
 	}
@@ -1439,6 +1445,7 @@ void handle_output_frame(struct wl_listener *listener, void *data) {
 		monitor_stop_skip_frame_timer(m);
 	}
 
+	/* WSOV nodes are shared scene nodes; every output must refresh before commit. */
 	if (workspace_overview_is_active())
 		workspace_overview_prepare_output_frame(m);
 
