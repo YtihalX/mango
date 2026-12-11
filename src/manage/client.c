@@ -1583,8 +1583,6 @@ void reset_fixed_rule_properties(Client *c) {
 	c->force_render = 0;
 	c->activation_bypass = 0;
 	c->no_blur = 0;
-	c->glass = 0;
-	c->glass_radius = -1;
 	c->popup_glass = 0;
 	c->popup_glass_radius = -1;
 	c->popup_glass_ungrabbed = 0;
@@ -1623,8 +1621,6 @@ void apply_fixed_rule_properties(Client *c, const ConfigWinRule *r) {
 	APPLY_INT_PROP(c, r, force_render);
 	APPLY_INT_PROP(c, r, activation_bypass);
 	APPLY_INT_PROP(c, r, no_blur);
-	APPLY_INT_PROP(c, r, glass);
-	APPLY_INT_PROP(c, r, glass_radius);
 	APPLY_INT_PROP(c, r, popup_glass);
 	APPLY_INT_PROP(c, r, popup_glass_radius);
 	APPLY_INT_PROP(c, r, popup_glass_ungrabbed);
@@ -2229,8 +2225,6 @@ void init_client_properties(Client *c) {
 	c->no_swallow = 0;
 	c->isterm = 0;
 	c->no_blur = 0;
-	c->glass = 0;
-	c->glass_radius = -1;
 	c->popup_glass = 0;
 	c->popup_glass_radius = -1;
 	c->popup_glass_ungrabbed = 0;
@@ -3014,41 +3008,8 @@ void pending_kill_client(Client *c) {
 	client_send_close(c);
 }
 
-bool client_uses_glass(Client *c) {
-	if (!config.blur || !c || !c->glass)
-		return false;
-
-	struct wlr_surface *surface = client_surface(c);
-	if (!surface || !surface->buffer || surface->current.width <= 0 ||
-		surface->current.height <= 0)
-		return false;
-
-	const struct wlr_alpha_modifier_surface_v1_state *alpha =
-		wlr_alpha_modifier_v1_get_surface_state(surface);
-	if (alpha && alpha->multiplier < 1.0)
-		return true;
-
-	if (wlr_buffer_is_opaque(&surface->buffer->base))
-		return false;
-
-	/* Alpha-capable buffers can still contain fully opaque application content.
-	 * Compositor focus/fade opacity is deliberately not part of this decision. */
-	pixman_box32_t bounds = {0, 0, surface->current.width,
-							surface->current.height};
-	/* CSD shadows outside the window geometry don't make opaque content glass. */
-	if (!client_is_x11(c) && c->surface.xdg->geometry.width > 0 &&
-		c->surface.xdg->geometry.height > 0) {
-		struct wlr_box *geometry = &c->surface.xdg->geometry;
-		bounds = (pixman_box32_t){geometry->x, geometry->y,
-								geometry->x + geometry->width,
-								geometry->y + geometry->height};
-	}
-	return pixman_region32_contains_rectangle(&surface->opaque_region,
-											 &bounds) != PIXMAN_REGION_IN;
-}
-
 bool client_blur_uses_wallpaper(Client *c) {
-	if (!c || (c->blur && c->blur->glass))
+	if (!c)
 		return false;
 	return config.blur_optimized ||
 		   blur_layer_on_wallpaper(client_target_layer(c));
@@ -3057,12 +3018,6 @@ bool client_blur_uses_wallpaper(Client *c) {
 void client_sync_blur_optimized(Client *c) {
 	if (!c || !c->blur)
 		return;
-	bool glass = client_uses_glass(c);
-	if (c->blur->glass != glass) {
-		c->need_output_flush = true;
-		animation_schedule_client(c);
-	}
-	wlr_scene_blur_set_glass(c->blur, glass);
 	wlr_scene_blur_set_should_only_blur_bottom_layer(c->blur,
 													client_blur_uses_wallpaper(c));
 }
@@ -4714,6 +4669,7 @@ void client_check_tab_node_visible(Client *c) {
 		wlr_scene_node_set_enabled(&cur->group_bar->scene->node, show);
 		mango_scene_node_set_ignore_hit(&cur->group_bar->scene->node, !show);
 		mango_bar_decoration_set_focus(cur->group_bar, show && focused);
+		mango_bar_decoration_set_active(cur->group_bar, cur->isfocusing);
 		mango_bar_decoration_set_close(cur->group_bar, show_close,
 									   config.group_bar_button_size,
 									   config.group_bar_button_margin);

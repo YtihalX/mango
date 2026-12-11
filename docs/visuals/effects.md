@@ -5,7 +5,8 @@ description: Add visual polish with blur, shadows, and opacity.
 
 ## Blur
 
-Blur creates a frosted glass effect for transparent windows.
+Blur softens the backdrop behind transparent windows. Window rules opt in
+with `no_blur:0`; application content always uses plain blur.
 
 | Setting | Default | Description |
 | :--- | :--- | :--- |
@@ -38,8 +39,7 @@ pass of their own.
 To see what glass costs, start mango with `MANGO_DEBUG_GLASS=1`: it writes a
 line to stderr for each frame's damage and the part of it blur added, and for
 each glass draw, the region the draw presents and the region its blur works
-over, each as `glass WHAT AREA X1,Y1,X2,Y2;...` in buffer pixels. minshell's
-`dev/check-chrome-glass.sh` reads these to keep glass off work content.
+over, each as `glass WHAT AREA X1,Y1,X2,Y2;...` in buffer pixels.
 
 ---
 

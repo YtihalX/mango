@@ -64,8 +64,6 @@ window_rule_once=Parameter:Values,Parameter:Values,app_id:Values,title:Values
 | Parameter | Type | Values | Description |
 | :--- | :--- | :--- | :--- |
 | `no_blur` | integer | `0` / `1` | Window does not have blur effect |
-| `glass` | integer | `0` / `1` | Refract the real backdrop beneath translucent window content. Requires `blur=1`; glass takes precedence over `no_blur`. |
-| `glass_radius` | integer | `0` and up | Corner radius for a glass window; defaults to `border_radius`. |
 | `popup_glass` | integer | `0` / `1` | Glass under the window's menus, nested ones included, shaped by each menu's window geometry. Only menus that take a grab and leave the middle of their geometry translucent get it: solid menus and tooltips stay as they are. Requires `blur=1`. |
 | `popup_glass_radius` | integer | `0` and up | Corner radius for popup glass; defaults to `12`. |
 | `popup_glass_ungrabbed` | integer | `0` / `1` | With `popup_glass`, glass under the window's popups that take no grab too, as Gecko apps' menus (Firefox, Zotero) do. Every such popup that leaves its middle translucent gets glass, shaped by its window geometry, so the app's popups must leave no translucent shadow margin; a solid popup hides it. |
@@ -260,6 +258,9 @@ layer_rule=layer_name:Values,Parameter:Values,Parameter:Values
 | `no_blur` | integer | `0` / `1` | Disable blur |
 | `no_animation` | integer | `0` / `1` | Disable layer animation |
 | `no_shadow` | integer | `0` / `1` | Disable layer shadow |
+| `glass` | integer | `0` / `1` | Liquid glass under the layer. Requires `blur=1`. |
+| `glass_radius` | integer | `0` and up | Glass corner radius, clamped to half the short side. |
+| `glass_material` | string | `clear` / `frosted` | Layer glass material; defaults to `frosted`. Popup menus always use frosted. |
 | `popup_glass` | integer | `0` / `1` | Glass under the layer's menus, as the window rule `popup_glass` does it. |
 | `popup_glass_radius` | integer | `0` and up | Corner radius for the layer's popup glass; defaults to `12`. |
 | `shield_when_capture`| integer | `0` / `1` | Cover this layer with an input-visible black shield while any capture session is active |

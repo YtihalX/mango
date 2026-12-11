@@ -824,6 +824,10 @@ static void bar_decoration_apply_geometry(MangoBarDecoration *node) {
 						   width, height, node->corner_radius,
 						   node->padding_x, node->padding_y,
 						   node->focused && node->type != TitleMessageBar);
+	if (node->glass)
+		wlr_scene_blur_set_glass_material(node->glass,
+			node->type == TitleMessageBar || node->active
+				? GLASS_MATERIAL_FROSTED : GLASS_MATERIAL_FROSTED_INACTIVE);
 
 	node->logical_width = width;
 	node->logical_height = height;
@@ -1059,6 +1063,15 @@ void mango_bar_decoration_update(MangoBarDecoration *node, const char *text,
 	close_button_sync(node);
 }
 
+void mango_bar_decoration_set_active(MangoBarDecoration *node, bool active) {
+	if (!node || node->active == active)
+		return;
+	node->active = active;
+	if (node->glass)
+		wlr_scene_blur_set_glass_material(node->glass,
+			active ? GLASS_MATERIAL_FROSTED : GLASS_MATERIAL_FROSTED_INACTIVE);
+}
+
 void mango_bar_decoration_set_focus(MangoBarDecoration *node, bool focused) {
 	if (!node || node->focused == focused)
 		return;
@@ -1261,6 +1274,7 @@ decoration_snapshot(struct wlr_scene_tree *scene, struct wlr_scene_blur *source,
 		return NULL;
 	}
 	wlr_scene_blur_set_glass(glass, true);
+	wlr_scene_blur_set_glass_material(glass, source->material);
 	wlr_scene_blur_set_should_only_blur_bottom_layer(glass, false);
 	wlr_scene_blur_set_corner_radii(glass, source->corners);
 	wlr_scene_blur_set_strength(glass, source->strength);

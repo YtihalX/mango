@@ -192,6 +192,7 @@ void iter_layer_scene_buffers(struct wlr_scene_buffer *buffer, int32_t sx,
 		l->blur, layer_blur_uses_wallpaper(l));
 	// Glass takes its shape from the layer's box and radius, not the mask
 	wlr_scene_blur_set_glass(l->blur, l->glass);
+	wlr_scene_blur_set_glass_material(l->blur, l->glass_material);
 	if (!l->expand_opening)
 		wlr_scene_blur_set_corner_radius(l->blur, l->glass_radius);
 }
@@ -239,8 +240,6 @@ void handle_layer_surface_map(struct wl_listener *listener, void *data) {
 	l->dirty = false;
 	l->shield_when_capture = false;
 	l->no_blur = 0;
-	l->glass = 0;
-	l->glass_radius = 0;
 	l->shadow = NULL;
 	l->need_output_flush = true;
 	l->animation_type_open = ANIM_TYPE_UNSET;
@@ -258,13 +257,11 @@ void handle_layer_surface_map(struct wl_listener *listener, void *data) {
 			APPLY_INT_PROP(l, r, no_blur);
 			APPLY_INT_PROP(l, r, no_animation);
 			APPLY_INT_PROP(l, r, no_shadow);
-			APPLY_INT_PROP(l, r, glass);
-			APPLY_INT_PROP(l, r, glass_radius);
 			APPLY_INT_PROP(l, r, animation_type_open);
 			APPLY_INT_PROP(l, r, animation_type_close);
 		}
 	}
-	layer_apply_popup_glass_rules(l);
+	layer_apply_glass_rules(l);
 
 	// Initializes the shield.
 	l->shield = wlr_scene_rect_create(l->scene, 0, 0,
@@ -493,15 +490,26 @@ bool popup_unconstrain(Popup *popup) {
 	return false;
 }
 
-void layer_apply_popup_glass_rules(LayerSurface *l) {
+void layer_apply_glass_rules(LayerSurface *l) {
+	l->glass = 0;
+	l->glass_radius = 0;
+	l->glass_material = GLASS_MATERIAL_FROSTED;
 	l->popup_glass = 0;
 	l->popup_glass_radius = -1;
 	for (int32_t i = 0; i < config.layer_rules_count; i++) {
 		ConfigLayerRule *r = &config.layer_rules[i];
 		if (regex_match(r->layer_name, l->layer_surface->namespace)) {
+			APPLY_INT_PROP(l, r, glass);
+			APPLY_INT_PROP(l, r, glass_radius);
+			APPLY_INT_PROP(l, r, glass_material);
 			APPLY_INT_PROP(l, r, popup_glass);
 			APPLY_INT_PROP(l, r, popup_glass_radius);
 		}
+	}
+	if (l->blur) {
+		wlr_scene_blur_set_glass(l->blur, l->glass);
+		wlr_scene_blur_set_glass_material(l->blur, l->glass_material);
+		wlr_scene_blur_set_corner_radius(l->blur, l->glass_radius);
 	}
 }
 
@@ -589,6 +597,7 @@ static void popup_update_glass(Popup *popup) {
 			return;
 		wlr_scene_node_lower_to_bottom(&popup->glass->node);
 		wlr_scene_blur_set_glass(popup->glass, true);
+		wlr_scene_blur_set_glass_material(popup->glass, GLASS_MATERIAL_FROSTED);
 		popup->glass_destroy.notify = handle_popup_glass_destroy;
 		wl_signal_add(&popup->glass->node.events.destroy,
 					  &popup->glass_destroy);

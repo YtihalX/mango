@@ -104,9 +104,7 @@ void set_rect_size(struct wlr_scene_rect *rect, int32_t width, int32_t height) {
 	wlr_scene_rect_set_size(rect, GEZERO(width), GEZERO(height));
 }
 struct fx_corner_radii set_client_corner_location(Client *c) {
-	int32_t radius = c->glass_radius >= 0 && c->blur && c->blur->glass
-						 ? c->glass_radius
-						 : config.border_radius;
+	int32_t radius = config.border_radius;
 	struct fx_corner_radii current_corner_location = corner_radii_all(radius);
 
 	if (client_no_radius_active(c))
@@ -368,7 +366,7 @@ void buffer_set_effect(Client *c, BufferData data) {
 	if (client_no_radius_active(c))
 		data.corner_location = corner_radii_none();
 
-	if (config.blur && (!c->no_blur || c->blur->glass))
+	if (config.blur && !c->no_blur)
 		wlr_scene_blur_set_corner_radii(c->blur, data.corner_location);
 
 	/* Overview cards get rounded corners directly. */
@@ -659,8 +657,6 @@ void client_draw_dim(Client *c, struct ivec2 clip_box) {
 }
 
 void client_draw_blur(Client *c, struct ivec2 clip_box) {
-	bool glass = c->blur->glass;
-
 	if (c->isfullscreen && !client_uses_transparent_rendering(c)) {
 		if (c->blur->node.enabled)
 			wlr_scene_node_set_enabled(&c->blur->node, false);
@@ -672,7 +668,7 @@ void client_draw_blur(Client *c, struct ivec2 clip_box) {
 	int32_t blur_width = 0;
 	int32_t blur_height = 0;
 
-	if (config.blur && (!c->no_blur || glass)) {
+	if (config.blur && !c->no_blur) {
 
 		if (client_is_ignore_output_clip(c)) {
 			blur_x = c->bw;
@@ -696,9 +692,6 @@ void client_draw_blur(Client *c, struct ivec2 clip_box) {
 		wlr_scene_node_set_enabled(&c->blur->node, true);
 		wlr_scene_node_set_position(&c->blur->node, blur_x, blur_y);
 		wlr_scene_blur_set_size(c->blur, blur_width, blur_height);
-		if (glass)
-			wlr_scene_blur_set_corner_radii(c->blur,
-											set_client_corner_location(c));
 	} else {
 		wlr_scene_node_set_enabled(&c->blur->node, false);
 	}
@@ -1377,21 +1370,11 @@ void fadeout_client_animation_next_tick(Client *c) {
 	if (config.animation_fade_out && !c->no_fade_out)
 		scene_snapshot_apply_opacity(c->scene, opacity);
 
-	if (c->blur && config.animation_fade_out && !c->no_fade_out) {
-		wlr_scene_blur_set_strength(c->blur, opacity);
-		wlr_scene_blur_set_alpha(c->blur, opacity);
-	}
 	if (config.animation_fade_out && !c->no_fade_out)
 		mango_decorations_set_opacity(&c->scene->node, opacity);
 
 	if (c->mon) {
 		bool scaling = client_close_animation_type(c) == ANIM_TYPE_ZOOM;
-		/* Both the snapshot buffers and glass zoom within the content box,
-		 * not the outer size that includes the window frame. */
-		if (scaling && c->blur) {
-			width = MAX(1, width - 2 * (int32_t)c->bw);
-			height = MAX(1, height - 2 * (int32_t)c->bw);
-		}
 		scene_snapshot_clip_to_box(c->scene, &c->mon->m, scaling, width,
 								   height);
 	}
@@ -1534,18 +1517,6 @@ void init_fadeout_client(Client *c) {
 	if (!fadeout_client->scene) {
 		free(fadeout_client);
 		return;
-	}
-
-	/* The surface is already unmapped, so retain the last rendered glass state
-	 * rather than inspecting its now-detached client buffer. */
-	if (c->blur && c->blur->glass && c->blur->node.enabled) {
-		fadeout_client->blur =
-			scene_snapshot_add_glass(fadeout_client->scene, c->blur);
-		if (!fadeout_client->blur) {
-			wlr_scene_node_destroy(&fadeout_client->scene->node);
-			free(fadeout_client);
-			return;
-		}
 	}
 
 	fadeout_client->animation.duration =
@@ -1974,7 +1945,13 @@ bool client_step_focus_animation(Client *c, double linear_progress) {
 	return c->opacity_animation.running;
 }
 
+static void client_decorations_set_active(Client *c, bool active) {
+	mango_bar_decoration_set_active(c->group_bar, active);
+	mango_bar_decoration_set_active(c->tab_bar, active);
+}
+
 void client_set_unfocused_opacity_animation(Client *c) {
+	client_decorations_set_active(c, false);
 	wlr_scene_node_raise_to_top(&c->border->node);
 	if (!config.animations) {
 		client_update_border_color(c);
@@ -1985,6 +1962,7 @@ void client_set_unfocused_opacity_animation(Client *c) {
 	client_start_focus_animation(c, false);
 }
 void client_set_focused_opacity_animation(Client *c) {
+	client_decorations_set_active(c, true);
 	wlr_scene_node_lower_to_bottom(&c->border->node);
 
 	if (!config.animations) {
@@ -2019,7 +1997,7 @@ static void client_decorations_set_opacity(Client *c, float opacity) {
 bool client_set_focus_opacity(Client *c) {
 	if (!c->animation.running || c->animation.action != OPEN)
 		client_decorations_set_opacity(c, 1.0f);
-	if (config.blur && (!c->no_blur || c->blur->glass) &&
+	if (config.blur && !c->no_blur &&
 		c->blur_opacity != 1.0f && c->animation.action != OPEN) {
 		c->blur_opacity = 1.0f;
 		wlr_scene_blur_set_strength(c->blur, 1.0f);
@@ -2083,7 +2061,7 @@ bool client_set_focus_opacity(Client *c) {
 		client_decorations_set_opacity(c,
 			MIN(percent * (1.0 - config.fadein_begin_opacity) +
 				config.fadein_begin_opacity, 1.0));
-		if (config.blur && (!c->no_blur || c->blur->glass) &&
+		if (config.blur && !c->no_blur &&
 			!client_blur_uses_wallpaper(c)) {
 			float blur_val = MIN(percent * (1.0 - config.fadein_begin_opacity) +
 									 config.fadein_begin_opacity,

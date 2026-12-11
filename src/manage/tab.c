@@ -622,6 +622,7 @@ void client_draw_tabbar(Client *c, struct ivec2 offsets) {
 		int32_t w = bar_w + (i < rem ? 1 : 0);
 		global_draw_tab_bar(cur, x, tab_y, w, th);
 		mango_bar_decoration_set_focus(cur->tab_bar, cur->is_tab_focus);
+		mango_bar_decoration_set_active(cur->tab_bar, cur->isfocusing);
 		x += w;
 		i++;
 	}

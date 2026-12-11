@@ -203,8 +203,6 @@ typedef struct {
 	int32_t no_swallow;
 	int32_t confine_pointer;
 	int32_t no_blur;
-	int32_t glass;
-	int32_t glass_radius;
 	int32_t popup_glass;
 	int32_t popup_glass_radius;
 	int32_t popup_glass_ungrabbed;
@@ -274,6 +272,7 @@ typedef struct {
 	int32_t no_shadow;
 	int32_t glass;
 	int32_t glass_radius;
+	int32_t glass_material;
 	int32_t popup_glass;
 	int32_t popup_glass_radius;
 } ConfigLayerRule;
@@ -543,7 +542,8 @@ typedef struct {
 	int32_t im_popup_glass_radius;
 	int32_t border_radius;
 	struct blur_data blur_params;
-	struct glass_data glass_params;
+	struct glass_data glass_materials[GLASS_MATERIAL_COUNT];
+	uint32_t glass_inactive_set;
 	int32_t shadows;
 	int32_t shadow_only_floating;
 	int32_t layer_shadows;

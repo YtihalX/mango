@@ -83,6 +83,7 @@ typedef struct MangoBarDecoration {
 	struct wlr_scene_tree *scene;
 	struct wlr_scene_blur *glass;
 	bool use_glass;
+	bool active;
 	struct wlr_scene_rect *border;
 	struct wlr_scene_rect *bg;
 	struct wlr_scene_buffer *scene_buffer;
@@ -167,6 +168,7 @@ void mango_bar_decoration_update(MangoBarDecoration *node, const char *text,
 
 void mango_jump_label_node_set_focus(MangoJumpLabel *node, bool focused);
 void mango_bar_decoration_set_focus(MangoBarDecoration *node, bool focused);
+void mango_bar_decoration_set_active(MangoBarDecoration *node, bool active);
 void mango_bar_decoration_set_center_secondary_line(MangoBarDecoration *node,
 													bool centered);
 

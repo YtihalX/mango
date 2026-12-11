@@ -3,6 +3,7 @@
 
 #include "mango/animation/common.h"
 #include "mango/common/types.h"
+#include <scenefx/types/fx/glass_data.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <wayland-server-core.h>
@@ -46,6 +47,7 @@ typedef struct LayerSurface {
 	int32_t no_shadow;
 	int32_t glass;
 	int32_t glass_radius;
+	enum glass_material glass_material;
 	int32_t popup_glass;
 	int32_t popup_glass_radius;
 	int32_t animation_type_open;
@@ -78,8 +80,8 @@ bool layer_blur_uses_wallpaper(LayerSurface *l);
 void layer_flush_blur_background(LayerSurface *l);
 void handle_layer_surface_map(struct wl_listener *listener, void *data);
 void handle_layer_surface_commit(struct wl_listener *listener, void *data);
-/* Reads the popup_glass keys of the layer rules that match the layer. */
-void layer_apply_popup_glass_rules(LayerSurface *l);
+/* Reads layer and popup glass keys of rules matching the layer. */
+void layer_apply_glass_rules(LayerSurface *l);
 /* Whether a popup leaves (x, y), in surface coordinates, unpainted. */
 bool surface_is_translucent_at(struct wlr_surface *surface, int32_t x,
 							   int32_t y);

@@ -53,6 +53,40 @@ You can also color-code windows based on their state:
 
 > **Tip:** For scratchpad window sizing, see [Scratchpad](/wm/window-management/scratchpad) configuration.
 
+### Glass Materials
+
+Glass surfaces choose `clear` or `frosted`. Set a layer's material with
+`layer_rule=glass:1,glass_material:clear,layer_name:^my-bar$`; the default is
+frosted. Popup menus, input-method panels, the switcher and title bar, and
+jump labels always use frosted.
+
+Each suffix below accepts the prefixes `glass_clear_`, `glass_frosted_` and
+`glass_frosted_inactive_`. Unset inactive keys inherit the final frosted
+values, independently of config order. Set inactive tint darker and stronger,
+and inactive specular to `0`, for darker, flatter unfocused decorations.
+Defaults come from SceneFX's built-in material presets. Reload applies all
+materials to existing surfaces.
+
+| Suffix | Range | Description |
+| :--- | :--- | :--- |
+| `frost` | `0..1` | Scales the global blur strength for this material. |
+| `clarity` | `0..1` | Sharp backdrop mixed into the middle; `0` is fully frosted. |
+| `saturation` | `0..2` | Backdrop saturation multiplier inside the glass. |
+| `dim` | `0..1` | Darkens bright backdrops for light text. |
+| `tint` | `0xRRGGBBAA` | Straight-alpha tint mixed over the backdrop. |
+| `rim` | `0..0.5` | Rim width as a fraction of the shorter side. |
+| `rim_min`, `rim_max` | `0..200` | Rim width bounds in logical pixels; maximum is at least minimum. |
+| `refraction` | `0..4` | Rim displacement multiplier. |
+| `specular` | `0..1` | Directional rim light strength. |
+| `edge` | `0..1` | Brightness of the broad environment-reflection band at the rim. |
+| `lens_bezel` | `0..200` | Selection-lens rim width in logical pixels. |
+| `lens_tint` | `0xRRGGBBAA` | Tint added inside the selection lens. |
+
+`glass_light_angle` is shared by all materials, in degrees clockwise from
+the top (wrapped to one turn). The global `blur_params_*` still set the base
+frost and affect ordinary window blur too; material `frost` and `saturation`
+only affect glass.
+
 ### Glass Decorations
 
 | Setting | Default | Description |
@@ -63,8 +97,10 @@ You can also color-code windows based on their state:
 | `jump_label_decorate_glass` | `0` | Glass under every jump hint, with a lens on the current target. |
 
 Each switch accepts `0` or `1` and applies to existing decorations on reload.
-Glass uses the global blur and `glass_*` slab/lens settings, refracts whatever
-is behind the decoration, and follows its existing `*_decorate_corner_radius`.
+Glass uses the frosted material, refracts whatever is behind the decoration,
+and follows its existing `*_decorate_corner_radius`. Tab/group strips switch
+to `glass_frosted_inactive_*` when their window loses focus and back when it
+regains focus. This switches immediately; decorations have no focus tween.
 The lens is inset by `*_decorate_padding_x` and `*_decorate_padding_y`.
 With glass enabled, background/focused-background/border colours and border
 width are ignored; text colours and padding still apply. Turning glass off

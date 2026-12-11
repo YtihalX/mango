@@ -6,6 +6,7 @@
 #include <math.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
@@ -42,6 +43,72 @@
 #include <wlr/types/wlr_layer_shell_v1.h>
 #include <wlr/types/wlr_output_layout.h>
 #include <wlr/types/wlr_xcursor_manager.h>
+
+static const struct {
+	const char *name;
+	size_t offset;
+	float max;
+	bool color;
+} glass_options[] = {
+	{"frost", offsetof(struct glass_data, frost), 1, false},
+	{"clarity", offsetof(struct glass_data, clarity), 1, false},
+	{"saturation", offsetof(struct glass_data, saturation), 2, false},
+	{"dim", offsetof(struct glass_data, dim), 1, false},
+	{"tint", offsetof(struct glass_data, tint), 1, true},
+	{"rim", offsetof(struct glass_data, rim), 0.5f, false},
+	{"rim_min", offsetof(struct glass_data, rim_min), 200, false},
+	{"rim_max", offsetof(struct glass_data, rim_max), 200, false},
+	{"refraction", offsetof(struct glass_data, refraction), 4, false},
+	{"specular", offsetof(struct glass_data, specular), 1, false},
+	{"edge", offsetof(struct glass_data, edge), 1, false},
+	{"lens_bezel", offsetof(struct glass_data, lens_bezel), 200, false},
+	{"lens_tint", offsetof(struct glass_data, lens_tint), 1, true},
+};
+
+static bool parse_glass_option(Config *config, const char *key,
+							   const char *value) {
+	enum glass_material material;
+	const char *name;
+	if (strcmp(key, "glass_light_angle") == 0) {
+		for (material = 0; material < GLASS_MATERIAL_COUNT; material++)
+			config->glass_materials[material].light_angle = atof(value);
+		return true;
+	}
+	if (strncmp(key, "glass_clear_", 12) == 0) {
+		material = GLASS_MATERIAL_CLEAR;
+		name = key + 12;
+	} else if (strncmp(key, "glass_frosted_inactive_", 23) == 0) {
+		material = GLASS_MATERIAL_FROSTED_INACTIVE;
+		name = key + 23;
+	} else if (strncmp(key, "glass_frosted_", 14) == 0) {
+		material = GLASS_MATERIAL_FROSTED;
+		name = key + 14;
+	} else {
+		mango_error(false, WLR_ERROR, "Unknown glass option: %s", key);
+		return false;
+	}
+	for (size_t i = 0; i < LENGTH(glass_options); i++) {
+		if (strcmp(name, glass_options[i].name) != 0)
+			continue;
+		float *field = (float *)((char *)&config->glass_materials[material] +
+								glass_options[i].offset);
+		if (glass_options[i].color) {
+			int64_t color = parse_color(value);
+			if (color == -1) {
+				mango_error(false, WLR_ERROR, "Invalid %s color: %s", key, value);
+				return false;
+			}
+			convert_hex_to_rgba(field, color);
+		} else {
+			*field = atof(value);
+		}
+		if (material == GLASS_MATERIAL_FROSTED_INACTIVE)
+			config->glass_inactive_set |= 1u << i;
+		return true;
+	}
+	mango_error(false, WLR_ERROR, "Unknown glass option: %s", key);
+	return false;
+}
 
 static bool is_title_message_bar_decorate_key(const char *key,
 											  const char *name) {
@@ -336,42 +403,8 @@ bool parse_option(Config *config, char *key, char *value, int line_number) {
 		config->blur_params.contrast = atof(value);
 	} else if (strcmp(key, "blur_params_saturation") == 0) {
 		config->blur_params.saturation = atof(value);
-	} else if (strcmp(key, "glass_bezel") == 0) {
-		config->glass_params.bezel = atof(value);
-	} else if (strcmp(key, "glass_refraction") == 0) {
-		config->glass_params.refraction = atof(value);
-	} else if (strcmp(key, "glass_dispersion") == 0) {
-		config->glass_params.dispersion = atof(value);
-	} else if (strcmp(key, "glass_specular") == 0) {
-		config->glass_params.specular = atof(value);
-	} else if (strcmp(key, "glass_light_angle") == 0) {
-		config->glass_params.light_angle = atof(value);
-	} else if (strcmp(key, "glass_dim") == 0) {
-		config->glass_params.dim = atof(value);
-	} else if (strcmp(key, "glass_clarity") == 0) {
-		config->glass_params.clarity = atof(value);
-	} else if (strcmp(key, "glass_tint") == 0) {
-		int64_t color = parse_color(value);
-		if (color == -1) {
-			mango_error(false, WLR_ERROR,
-						"Invalid glass_tint "
-						"format: \033[1m\033[31m%s\033[0m\n",
-						value);
-			return false;
-		}
-		convert_hex_to_rgba(config->glass_params.tint, color);
-	} else if (strcmp(key, "glass_lens_bezel") == 0) {
-		config->glass_params.lens_bezel = atof(value);
-	} else if (strcmp(key, "glass_lens_tint") == 0) {
-		int64_t color = parse_color(value);
-		if (color == -1) {
-			mango_error(false, WLR_ERROR,
-						"Invalid glass_lens_tint "
-						"format: \033[1m\033[31m%s\033[0m\n",
-						value);
-			return false;
-		}
-		convert_hex_to_rgba(config->glass_params.lens_tint, color);
+	} else if (strncmp(key, "glass_", 6) == 0) {
+		return parse_glass_option(config, key, value);
 	} else if (strcmp(key, "shadows") == 0) {
 		config->shadows = atoi(value);
 	} else if (strcmp(key, "shadow_only_floating") == 0) {
@@ -1566,6 +1599,7 @@ bool parse_option(Config *config, char *key, char *value, int line_number) {
 		// Unset, so a later rule for the same layer keeps an earlier one's glass
 		rule->glass = -1;
 		rule->glass_radius = -1;
+		rule->glass_material = -1;
 		rule->popup_glass = -1;
 		rule->popup_glass_radius = -1;
 
@@ -1600,6 +1634,16 @@ bool parse_option(Config *config, char *key, char *value, int line_number) {
 					rule->glass = CLAMP_INT(atoi(val), 0, 1);
 				} else if (strcmp(key, "glass_radius") == 0) {
 					rule->glass_radius = CLAMP_INT(atoi(val), 0, 10000);
+				} else if (strcmp(key, "glass_material") == 0) {
+					if (strcmp(val, "clear") == 0)
+						rule->glass_material = GLASS_MATERIAL_CLEAR;
+					else if (strcmp(val, "frosted") == 0)
+						rule->glass_material = GLASS_MATERIAL_FROSTED;
+					else {
+						mango_error(false, WLR_ERROR,
+									"Invalid glass material: %s", val);
+						parse_error = true;
+					}
 				} else if (strcmp(key, "popup_glass") == 0) {
 					rule->popup_glass = CLAMP_INT(atoi(val), 0, 1);
 				} else if (strcmp(key, "popup_glass_radius") == 0) {
@@ -1679,8 +1723,6 @@ bool parse_option(Config *config, char *key, char *value, int line_number) {
 		rule->no_swallow = -1;
 		rule->confine_pointer = -1;
 		rule->no_blur = -1;
-		rule->glass = -1;
-		rule->glass_radius = -1;
 		rule->popup_glass = -1;
 		rule->popup_glass_radius = -1;
 		rule->popup_glass_ungrabbed = -1;
@@ -1816,10 +1858,6 @@ bool parse_option(Config *config, char *key, char *value, int line_number) {
 					rule->confine_pointer = atoi(val);
 				} else if (strcmp(key, "no_blur") == 0) {
 					rule->no_blur = atoi(val);
-				} else if (strcmp(key, "glass") == 0) {
-					rule->glass = CLAMP_INT(atoi(val), 0, 1);
-				} else if (strcmp(key, "glass_radius") == 0) {
-					rule->glass_radius = CLAMP_INT(atoi(val), 0, 10000);
 				} else if (strcmp(key, "popup_glass") == 0) {
 					rule->popup_glass = CLAMP_INT(atoi(val), 0, 1);
 				} else if (strcmp(key, "popup_glass_radius") == 0) {
@@ -2813,7 +2851,10 @@ void set_value_default() {
 	config.blur_params.brightness = 0.9f;
 	config.blur_params.contrast = 0.9f;
 	config.blur_params.saturation = 1.2f;
-	config.glass_params = glass_data_get_default();
+	for (enum glass_material material = 0; material < GLASS_MATERIAL_COUNT;
+		 material++)
+		config.glass_materials[material] = glass_data_get_default(material);
+	config.glass_inactive_set = 0;
 	config.title_message_bardata.glass = 0;
 	config.tabbardata.glass = 0;
 	config.groupbardata.glass = 0;
@@ -3237,17 +3278,25 @@ void override_config(void) {
 		CLAMP_FLOAT(config.blur_params.contrast, 0, 2);
 	config.blur_params.saturation =
 		CLAMP_FLOAT(config.blur_params.saturation, 0, 2);
-	config.glass_params.bezel = CLAMP_FLOAT(config.glass_params.bezel, 0, 200);
-	config.glass_params.lens_bezel =
-		CLAMP_FLOAT(config.glass_params.lens_bezel, 0, 200);
-	config.glass_params.refraction =
-		CLAMP_FLOAT(config.glass_params.refraction, 0, 4);
-	// glass_data_reach() assumes refractive indices of at most 1.65
-	config.glass_params.dispersion =
-		CLAMP_FLOAT(config.glass_params.dispersion, 0, 0.15);
-	config.glass_params.specular = CLAMP_FLOAT(config.glass_params.specular, 0, 1);
-	config.glass_params.dim = CLAMP_FLOAT(config.glass_params.dim, 0, 1);
-	config.glass_params.clarity = CLAMP_FLOAT(config.glass_params.clarity, 0, 1);
+	for (enum glass_material material = 0; material < GLASS_MATERIAL_COUNT;
+		 material++) {
+		struct glass_data *glass = &config.glass_materials[material];
+		for (size_t i = 0; i < LENGTH(glass_options); i++) {
+			float *field = (float *)((char *)glass + glass_options[i].offset);
+			if (material == GLASS_MATERIAL_FROSTED_INACTIVE &&
+				!(config.glass_inactive_set & (1u << i))) {
+				const float *frosted = (const float *)(
+					(const char *)&config.glass_materials[GLASS_MATERIAL_FROSTED] +
+					glass_options[i].offset);
+				memcpy(field, frosted,
+					   sizeof(float) * (glass_options[i].color ? 4 : 1));
+			}
+			for (int j = 0; j < (glass_options[i].color ? 4 : 1); j++)
+				field[j] = CLAMP_FLOAT(field[j], 0, glass_options[i].max);
+		}
+		glass->rim_max = MANGO_MAX(glass->rim_min, glass->rim_max);
+		glass->light_angle = fmodf(glass->light_angle, 360.0f);
+	}
 	config.shadows = CLAMP_INT(config.shadows, 0, 1);
 	config.shadow_only_floating = CLAMP_INT(config.shadow_only_floating, 0, 1);
 	config.layer_shadows = CLAMP_INT(config.layer_shadows, 0, 1);

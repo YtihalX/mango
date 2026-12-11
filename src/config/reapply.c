@@ -141,22 +141,18 @@ void reapply_property(void) {
 				c->bw = config.borderpx;
 			}
 			client_sync_blur_optimized(c);
-			if (c->glass) {
-				c->need_output_flush = true;
-				animation_schedule_client(c);
-			}
 			client_set_group_config(c);
 			client_set_tab_bar_config(c);
 		}
 	}
 
-	/* Popups read their root's popup glass on each commit. */
+	/* Reapply layer glass; popups read their root's rules on each commit. */
 	Monitor *m = NULL;
 	wl_list_for_each(m, &server.monitors, link) {
 		for (int32_t i = 0; i < 4; i++) {
 			LayerSurface *l = NULL;
 			wl_list_for_each(l, &m->layers[i], link) {
-				layer_apply_popup_glass_rules(l);
+				layer_apply_glass_rules(l);
 			}
 		}
 	}
@@ -220,7 +216,10 @@ void reset_option(void) {
 }
 
 void reset_blur_params(void) {
-	wlr_scene_set_glass_data(server.scene, &config.glass_params);
+	for (enum glass_material material = 0; material < GLASS_MATERIAL_COUNT;
+		 material++)
+		wlr_scene_set_glass_material(server.scene, material,
+									&config.glass_materials[material]);
 	if (config.blur) {
 		Monitor *m = NULL;
 		wl_list_for_each(m, &server.monitors, link) {

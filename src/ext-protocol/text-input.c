@@ -331,6 +331,7 @@ static void update_popup_glass(struct mango_input_method_popup *popup) {
 			return;
 		wlr_scene_node_lower_to_bottom(&popup->glass->node);
 		wlr_scene_blur_set_glass(popup->glass, true);
+		wlr_scene_blur_set_glass_material(popup->glass, GLASS_MATERIAL_FROSTED);
 	}
 	int32_t radius = MANGO_MIN(config.im_popup_glass_radius,
 							   MANGO_MIN(width, height) / 2);

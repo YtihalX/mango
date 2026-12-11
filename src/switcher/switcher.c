@@ -580,6 +580,8 @@ void switcher_close(void) {
 					motion->title_glass = wlr_scene_blur_create(
 						motion->title, source->width, source->height);
 					wlr_scene_blur_set_glass(motion->title_glass, true);
+					wlr_scene_blur_set_glass_material(motion->title_glass,
+													GLASS_MATERIAL_FROSTED);
 					wlr_scene_blur_set_should_only_blur_bottom_layer(
 						motion->title_glass, false);
 					wlr_scene_node_set_position(&motion->title_glass->node,
@@ -778,6 +780,7 @@ void switcher_open(int scope, int dir) {
 		motion->tree = switcher_state.tree;
 		motion->glass = wlr_scene_blur_create(motion->tree, 1, 1);
 		wlr_scene_blur_set_glass(motion->glass, true);
+		wlr_scene_blur_set_glass_material(motion->glass, GLASS_MATERIAL_FROSTED);
 		wlr_scene_blur_set_should_only_blur_bottom_layer(motion->glass, false);
 		mango_scene_node_set_ignore_hit(&motion->tree->node, true);
 		motion->progress =

@@ -888,7 +888,10 @@ void setup(void) {
 		server.scene, config.blur_params.num_passes, config.blur_params.radius,
 		config.blur_params.noise, config.blur_params.brightness,
 		config.blur_params.contrast, config.blur_params.saturation);
-	wlr_scene_set_glass_data(server.scene, &config.glass_params);
+	for (enum glass_material material = 0; material < GLASS_MATERIAL_COUNT;
+		 material++)
+		wlr_scene_set_glass_material(server.scene, material,
+									&config.glass_materials[material]);
 
 	/* create text_input-, and input_method-protocol relevant globals */
 	server.input_method_manager =
