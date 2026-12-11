@@ -1670,6 +1670,10 @@ void client_commit(Client *c) {
 		client_set_finish_geometry(c);
 
 	animation_schedule_client(c);
+	/* Draw the first frame now, not at the animation clock's next tick: an
+	 * output frame in between would show a node enabled in this dispatch,
+	 * such as a window being mapped, at its stale position and size. */
+	client_draw_frame(c);
 	if (c->force_render && c->mon && !c->scene->node.enabled)
 		wlr_output_schedule_frame(c->mon->wlr_output);
 }
