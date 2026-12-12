@@ -365,7 +365,11 @@ void wsov_capture_cell_bars(struct wsov_cell *cell) {
 			if (tab_anchor)
 				wsov_draw_tabbar_for_capture(tab_anchor);
 			for (Client *cur = tab_head; cur; cur = cur->tab_next) {
-				if (cur->tab_bar && cur->tab_bar->scene->node.enabled)
+				MangoBarDecoration *bar = cur->tab_bar;
+				Client *owner = bar ? bar->node_data : NULL;
+				if (bar && bar->scene->node.enabled && owner &&
+					(owner->isglobal ||
+					 (owner->tags & wsov_tag_bit(cell->tag))))
 					wsov_capture_bar(cell, cur->tab_bar);
 			}
 		}
@@ -731,8 +735,8 @@ void wsov_render_client(struct wlr_render_pass *pass, struct wsov_cell *cell,
 												  render_scale_y))
 					   : 0;
 	bool live = wsov_item_is_live(cell, item);
-	bool shield = server.active_capture_count > 0 && c &&
-				  c->shield_when_capture;
+	bool shield =
+		server.active_capture_count > 0 && c && c->shield_when_capture;
 	struct wlr_box shield_box = {
 		.x = window_box.x + border_x,
 		.y = window_box.y + border_y,
@@ -888,19 +892,19 @@ static void wsov_render_drag_surface(struct wlr_surface *surface, int sx,
 	struct wlr_linux_drm_syncobj_surface_v1_state *syncobj =
 		wlr_linux_drm_syncobj_v1_get_surface_state(surface);
 	wlr_render_pass_add_texture(
-		drag->pass, &(struct wlr_render_texture_options){
-						.texture = texture,
-						.src_box = src,
-						.dst_box = dst_in_content,
-						.alpha = &alpha,
-						.clip = drag->render_clip,
-						.transform = surface->current.transform,
-						.filter_mode = WLR_SCALE_FILTER_BILINEAR,
-						.blend_mode = WLR_RENDER_BLEND_MODE_PREMULTIPLIED,
-						.wait_timeline =
-							syncobj ? syncobj->acquire_timeline : NULL,
-						.wait_point = syncobj ? syncobj->acquire_point : 0,
-					});
+		drag->pass,
+		&(struct wlr_render_texture_options){
+			.texture = texture,
+			.src_box = src,
+			.dst_box = dst_in_content,
+			.alpha = &alpha,
+			.clip = drag->render_clip,
+			.transform = surface->current.transform,
+			.filter_mode = WLR_SCALE_FILTER_BILINEAR,
+			.blend_mode = WLR_RENDER_BLEND_MODE_PREMULTIPLIED,
+			.wait_timeline = syncobj ? syncobj->acquire_timeline : NULL,
+			.wait_point = syncobj ? syncobj->acquire_point : 0,
+		});
 }
 
 void wsov_render_client_unclipped(struct wlr_render_pass *pass,

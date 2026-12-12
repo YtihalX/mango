@@ -121,10 +121,6 @@ struct Client {
 	int32_t xwl_req_x, xwl_req_y, xwl_req_w, xwl_req_h;
 	bool xwl_req_valid;
 #endif
-	/* Last clip on the surface tree, and whether animation scaling has since
-	 * stretched its buffers past that clip. */
-	struct wlr_box surface_clip;
-	bool surface_scaled;
 	uint32_t bw;
 	uint32_t tags, oldtags;
 	bool dirty;
@@ -258,6 +254,10 @@ struct Client {
 	bool snapshot_temp_visible;
 	/* per-frame: surface clipped away by the draw path */
 	bool is_surface_hidden;
+	/* last subsurface-tree clip installed for a native Wayland client */
+	struct wlr_box surface_clip;
+	/* Animation scaling can stretch buffers past the installed clip. */
+	bool surface_scaled;
 	/* temporarily hidden while workspace overview renders offscreen previews */
 	bool wsov_hidden;
 };
@@ -373,7 +373,7 @@ Client *direction_select(const Arg *arg);
  * will focus the topmost client of this mon, when actually will
  * only return that client */
 Client *client_focus_top(Monitor *m);
-Client *get_next_stack_client(Client *c, bool reverse);
+Client *get_next_stack_client(Client *c, bool reverse, bool skip_master);
 float *get_border_color(Client *c);
 float *get_dim_color(Client *c);
 

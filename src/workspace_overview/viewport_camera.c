@@ -469,8 +469,10 @@ void wsov_apply_camera(double progress) {
 		int frame_w = MANGO_MAX(1, (int)lround(width));
 		int frame_h = MANGO_MAX(1, (int)lround(height));
 		int border_w =
-			MANGO_MAX(1, (int)lround(wsov_border_width() *
-									 fmin(view.scale_x, view.scale_y)));
+			wsov_border_width() > 0
+				? MANGO_MAX(1, (int)lround(wsov_border_width() *
+										   fmin(view.scale_x, view.scale_y)))
+				: 0;
 		int frame_x = (int)lround(x);
 		int frame_y = (int)lround(y);
 		wsov_place_rect_clipped(cell->border[0], frame_x, frame_y, frame_w,
@@ -504,7 +506,7 @@ void wsov_apply_camera(double progress) {
 				int preview_h =
 					MANGO_MAX(1, (int)lround(preview->height * local_scale_y));
 				wsov_place_rect_clipped(preview->shield, px, py, preview_w,
-										 preview_h, true);
+										preview_h, true);
 				wlr_scene_node_raise_to_top(&preview->shield->node);
 			} else if (preview->shield->node.enabled) {
 				wlr_scene_node_lower_to_bottom(&preview->shield->node);

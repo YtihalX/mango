@@ -139,6 +139,7 @@ void wsov_live_surface_commit(struct wl_listener *listener, void *data) {
 	 * be unnecessarily expensive for ordinary content commits.
 	 */
 	wsov_refresh_live_surface_offsets(entry->client, entry->cell);
+	entry->opacity_dirty = true;
 	wsov_mark_live_layout_dirty();
 	wsov_leave_state(previous);
 }
@@ -225,6 +226,7 @@ void wsov_live_surface_add(struct wlr_surface *surface, int sx, int sy,
 	entry->surface = surface;
 	entry->sx = sx;
 	entry->sy = sy;
+	entry->opacity_dirty = true;
 	entry->destroy.notify = wsov_live_surface_destroy;
 	/*
 	 * Remove our buffer listener before the scene surface's own destroy
@@ -602,6 +604,60 @@ struct wsov_live_clip_data {
 	struct wlr_box clip;
 };
 
+static bool wsov_live_box_inside_monitor(int x, int y, int width, int height) {
+	return wsov.mon && x >= 0 && y >= 0 && width > 0 && height > 0 &&
+		   x + width <= wsov.mon->m.width && y + height <= wsov.mon->m.height;
+}
+
+static void wsov_update_live_buffer(struct wlr_scene_buffer *buffer, int x,
+									int y, int width, int height,
+									const struct wlr_fbox *src) {
+	/*
+	 * Choose an update order that keeps the live buffer inside the monitor at
+	 * every step. Cell overflow remains allowed; this only prevents transient
+	 * geometry from crossing into a neighboring output.
+	 */
+	int old_width = buffer->dst_width;
+	int old_height = buffer->dst_height;
+	if (old_width <= 0 || old_height <= 0) {
+		old_width = buffer->buffer->width;
+		old_height = buffer->buffer->height;
+		if (buffer->transform == WL_OUTPUT_TRANSFORM_90 ||
+			buffer->transform == WL_OUTPUT_TRANSFORM_270 ||
+			buffer->transform == WL_OUTPUT_TRANSFORM_FLIPPED_90 ||
+			buffer->transform == WL_OUTPUT_TRANSFORM_FLIPPED_270) {
+			int tmp = old_width;
+			old_width = old_height;
+			old_height = tmp;
+		}
+	}
+
+	bool move_first = wsov_live_box_inside_monitor(x, y, old_width, old_height);
+	bool resize_first = wsov_live_box_inside_monitor(
+		buffer->node.x, buffer->node.y, width, height);
+
+	if (!buffer->node.enabled) {
+		wlr_scene_node_set_position(&buffer->node, x, y);
+		wlr_scene_buffer_set_dest_size(buffer, width, height);
+		wlr_scene_buffer_set_source_box(buffer, src);
+		wlr_scene_node_set_enabled(&buffer->node, true);
+	} else if (move_first) {
+		wlr_scene_node_set_position(&buffer->node, x, y);
+		wlr_scene_buffer_set_dest_size(buffer, width, height);
+		wlr_scene_buffer_set_source_box(buffer, src);
+	} else if (resize_first) {
+		wlr_scene_buffer_set_dest_size(buffer, width, height);
+		wlr_scene_node_set_position(&buffer->node, x, y);
+		wlr_scene_buffer_set_source_box(buffer, src);
+	} else {
+		wlr_scene_node_set_enabled(&buffer->node, false);
+		wlr_scene_node_set_position(&buffer->node, x, y);
+		wlr_scene_buffer_set_dest_size(buffer, width, height);
+		wlr_scene_buffer_set_source_box(buffer, src);
+		wlr_scene_node_set_enabled(&buffer->node, true);
+	}
+}
+
 static void wsov_clip_live_card_buffer(struct wlr_scene_buffer *buffer, int sx,
 									   int sy, void *data) {
 	struct wsov_live_clip_data *clip = data;
@@ -673,12 +729,9 @@ static void wsov_clip_live_card_buffer(struct wlr_scene_buffer *buffer, int sx,
 		return;
 	}
 
-	wlr_scene_node_set_enabled(&buffer->node, true);
-	wlr_scene_node_set_position(&buffer->node,
-								buffer->node.x + visible.x - box.x,
-								buffer->node.y + visible.y - box.y);
-	wlr_scene_buffer_set_dest_size(buffer, visible.width, visible.height);
-	wlr_scene_buffer_set_source_box(buffer, &src);
+	wsov_update_live_buffer(buffer, buffer->node.x + visible.x - box.x,
+							buffer->node.y + visible.y - box.y, visible.width,
+							visible.height, &src);
 }
 
 /*
@@ -709,10 +762,25 @@ static void wsov_hide_live_surface(struct wsov_live_surface *entry,
 	wsov_live_effects_update(entry->effects, NULL, NULL, effect_scale);
 }
 
-static void wsov_layout_live_client_shield(struct wsov_cell *cell,
-										   Client *client,
-										   const struct wlr_box *content_clip,
-										   const struct wlr_box *overflow_clip) {
+static void wsov_sync_live_surface_opacity(struct wsov_live_surface *entry) {
+	if (!entry || !entry->client || !entry->scene_surface ||
+		!entry->scene_surface->buffer) {
+		return;
+	}
+
+	float opacity = CLAMP_FLOAT(
+		entry->client->opacity_animation.current_opacity, 0.0f, 1.0f);
+	if (entry->opacity_dirty ||
+		entry->scene_surface->buffer->opacity != opacity) {
+		wlr_scene_buffer_set_opacity(entry->scene_surface->buffer, opacity);
+	}
+	entry->opacity_dirty = false;
+}
+
+static void
+wsov_layout_live_client_shield(struct wsov_cell *cell, Client *client,
+							   const struct wlr_box *content_clip,
+							   const struct wlr_box *overflow_clip) {
 	if (!cell || !client || !content_clip || !overflow_clip)
 		return;
 
@@ -796,11 +864,9 @@ static void wsov_layout_live_surface(struct wsov_live_surface *entry,
 	double surface_scale_x = content_clip->width / content_w;
 	double surface_scale_y = content_clip->height / content_h;
 	double effect_scale = fmin(surface_scale_x, surface_scale_y);
+	wsov_sync_live_surface_opacity(entry);
 	if (force_effects || !wsov.mon ||
 		entry->effect_frame_serial != wsov.mon->frame_serial) {
-		double opacity = CLAMP_FLOAT(
-			entry->client->opacity_animation.current_opacity, 0.0, 1.0);
-		wlr_scene_buffer_set_opacity(buffer, opacity);
 		wsov_live_effects_apply_surface(entry->effects, buffer, effect_scale);
 		entry->effect_frame_serial = wsov.mon ? wsov.mon->frame_serial : 0;
 	}
@@ -885,10 +951,17 @@ static void wsov_layout_live_surface(struct wsov_live_surface *entry,
 		return;
 	}
 
-	wlr_scene_node_set_enabled(&buffer->node, true);
-	wlr_scene_node_set_position(&buffer->node, visible.x, visible.y);
-	wlr_scene_buffer_set_dest_size(buffer, visible.width, visible.height);
-	wlr_scene_buffer_set_source_box(buffer, &src);
+	/*
+	 * wlroots resets a scene surface's destination size to the committed
+	 * surface size. Keep a safe clip on the surface so a client commit cannot
+	 * expand a live preview past the monitor before the next layout frame.
+	 */
+	entry->scene_surface->WLR_PRIVATE.clip = (struct wlr_box){
+		.width = MANGO_MIN(visible.width, entry->surface->current.width),
+		.height = MANGO_MIN(visible.height, entry->surface->current.height),
+	};
+	wsov_update_live_buffer(buffer, visible.x, visible.y, visible.width,
+							visible.height, &src);
 }
 
 void wsov_layout_live_projection_impl(void) {
@@ -1054,10 +1127,9 @@ void wsov_layout_drag_live_projection(void) {
 								 &monitor_clip, true);
 	}
 	if (wsov.drag_group_bar) {
-		wlr_scene_node_set_position(&wsov.drag_group_bar->node,
-									wsov.drag_preview_x,
-									wsov.drag_preview_y -
-										wsov.drag_group_bar_height);
+		wlr_scene_node_set_position(
+			&wsov.drag_group_bar->node, wsov.drag_preview_x,
+			wsov.drag_preview_y - wsov.drag_group_bar_height);
 		wlr_scene_node_raise_to_top(&wsov.drag_group_bar->node);
 	}
 }

@@ -148,10 +148,11 @@ bool is_horizontal_right_stack_layout(Monitor *m) {
 int32_t is_special_animation_rule(Client *c) {
 	if (is_scroller_layout(c->mon) && !c->isfloating) {
 		return DOWN;
-	/* A newly mapped client is not counted until monitor state is refreshed.
-	 * When no other tiled client is visible, zero still means this opening
-	 * client will be the sole tiled window. Requiring exactly one selects the
-	 * generic direction and causes the first frame to start from the side. */
+		/* A newly mapped client is not counted until monitor state is
+		 * refreshed. When no other tiled client is visible, zero still means
+		 * this opening client will be the sole tiled window. Requiring exactly
+		 * one selects the generic direction and causes the first frame to start
+		 * from the side. */
 	} else if (c->mon->visible_tiling_clients <= 1 && !c->isfloating) {
 		return DOWN;
 	} else if (c->mon->visible_tiling_clients == 2 && !c->isfloating &&
@@ -516,9 +517,8 @@ void client_draw_group_bar(Client *c, struct ivec2 offsets) {
 	int32_t left_over = offsets.x;		  // left
 	int32_t right_over = offsets.width;	  // right
 
-	bool in_drag_card =
-		c->drag_card_tree &&
-		c->group_bar->scene->node.parent == c->drag_card_tree;
+	bool in_drag_card = c->drag_card_tree &&
+						c->group_bar->scene->node.parent == c->drag_card_tree;
 	if (in_drag_card) {
 		tab_x = 0;
 		tab_y = -(int32_t)config.group_bar_height;
@@ -1110,15 +1110,18 @@ static bool client_clip_source_boxes_valid(Client *c,
 static void client_set_surface_clip(Client *c, const struct wlr_box *clip) {
 	if (!client_clip_source_boxes_valid(c, clip))
 		return;
+	if (!c->surface_scaled && clip && !wlr_box_empty(clip) &&
+		wlr_box_equal(&c->surface_clip, clip))
+		return;
 
-	c->surface_clip = *clip;
 	wlr_scene_subsurface_tree_set_clip(&c->scene_surface->node, clip);
+	c->surface_clip = clip ? *clip : (struct wlr_box){0};
 }
 
 static bool client_clip_surface_to_monitor(Client *c, struct wlr_box *clip) {
-	bool needs_monitor_clip =
-		c->animation.running || c->animation.tagining ||
-		c->animation.tagouting || !client_is_ignore_output_clip(c);
+	bool needs_monitor_clip = c->animation.running || c->animation.tagining ||
+							  c->animation.tagouting ||
+							  !client_is_ignore_output_clip(c);
 	if (!needs_monitor_clip)
 		return true;
 
@@ -1276,8 +1279,13 @@ void client_set_clip(Client *c, float factor) {
 		client_update_xwayland_dest_size(c);
 
 	should_render_client_surface = clip_box.width > 0 && clip_box.height > 0;
-	c->is_surface_hidden = !should_render_client_surface;
-	client_update_visibility(c);
+	bool defer_surface_show = should_render_client_surface &&
+							  !client_is_x11(c) &&
+							  !client_is_ignore_output_clip(c);
+	if (!defer_surface_show) {
+		c->is_surface_hidden = !should_render_client_surface;
+		client_update_visibility(c);
+	}
 
 	if (!should_render_client_surface)
 		return;
@@ -1290,6 +1298,10 @@ void client_set_clip(Client *c, float factor) {
 			return;
 		}
 		client_set_surface_clip(c, &surface_clip);
+		if (defer_surface_show) {
+			c->is_surface_hidden = false;
+			client_update_visibility(c);
+		}
 	}
 
 	int32_t actual_surface_width =
@@ -1317,11 +1329,11 @@ void client_set_clip(Client *c, float factor) {
 		/*
 		 * Clipping applies to both the animated and committed sizes, so compare
 		 * the integer dimensions directly. This keeps slide and fade animations
-		 * out of the buffer scaling path without a resolution-dependent epsilon.
+		 * out of the buffer scaling path without a resolution-dependent
+		 * epsilon.
 		 */
-		buffer_data.should_scale =
-			clip_box.width > actual_surface_width ||
-			clip_box.height > actual_surface_height;
+		buffer_data.should_scale = clip_box.width > actual_surface_width ||
+								   clip_box.height > actual_surface_height;
 	}
 
 	buffer_set_effect(c, buffer_data);
@@ -1391,6 +1403,51 @@ void fadeout_client_animation_next_tick(Client *c) {
 		free(c);
 	}
 }
+
+static void client_set_animated_geometry(Client *c, struct wlr_box box,
+										 float factor) {
+	if (!client_is_x11(c) && !client_is_ignore_output_clip(c) && c->mon &&
+		c->scene_surface && c->scene->node.enabled &&
+		c->scene_surface->node.enabled &&
+		(box.x != c->scene->node.x || box.y != c->scene->node.y)) {
+		int32_t sx = c->scene_surface->node.x, sy = c->scene_surface->node.y;
+		int32_t new_sx = c->isfullscreen ? 0 : (int32_t)c->bw;
+		int32_t new_sy = new_sx;
+		int32_t old_x = 0, old_y = 0;
+		wlr_scene_node_coords(&c->scene->node, &old_x, &old_y);
+		struct wlr_box geom = {0}, safe_mon, bridge;
+		client_get_geometry(c, &geom);
+		struct wlr_box old_mon = {
+			.x = c->mon->m.x - old_x - sx + geom.x,
+			.y = c->mon->m.y - old_y - sy + geom.y,
+			.width = c->mon->m.width,
+			.height = c->mon->m.height,
+		};
+		struct wlr_box new_mon = old_mon;
+		new_mon.x -= box.x - c->scene->node.x;
+		new_mon.y -= box.y - c->scene->node.y;
+		/*
+		 * Apply an early conservative clip so content that would spill onto a
+		 * neighboring output is hidden before the node moves. The final clip is
+		 * applied afterward, relaxing it to the correct visible region.
+		 */
+		if (sx == new_sx && sy == new_sy && !c->surface_scaled &&
+			!wlr_box_empty(&c->surface_clip) &&
+			wlr_box_intersection(&safe_mon, &old_mon, &new_mon) &&
+			wlr_box_intersection(&bridge, &c->surface_clip, &safe_mon)) {
+			client_set_surface_clip(c, &bridge);
+		} else {
+			c->is_surface_hidden = true;
+			client_update_visibility(c);
+		}
+	}
+
+	wlr_scene_node_set_position(&c->scene->node, box.x, box.y);
+	c->animation.current = box;
+	c->is_pending_open_animation = false;
+	client_set_clip(c, factor);
+}
+
 void client_animation_next_tick(Client *c) {
 	struct timespec now;
 	clock_gettime(CLOCK_MONOTONIC, &now);
@@ -1413,16 +1470,13 @@ void client_animation_next_tick(Client *c) {
 	int32_t y = c->animation.initial.y +
 				(c->current.y - c->animation.initial.y) * factor;
 
-	wlr_scene_node_set_position(&c->scene->node, x, y);
-	c->animation.current = (struct wlr_box){
+	struct wlr_box box = {
 		.x = x,
 		.y = y,
 		.width = width,
 		.height = height,
 	};
-
-	c->is_pending_open_animation = false;
-	client_set_clip(c, factor);
+	client_set_animated_geometry(c, box, factor);
 
 	if (animation_passed >= 1.0) {
 		c->animation.action = MOVE;
@@ -1602,16 +1656,13 @@ void client_animation_set_progress(Client *c, double p) {
 	int32_t x = (int32_t)llround(from->x + (to->x - from->x) * p);
 	int32_t y = (int32_t)llround(from->y + (to->y - from->y) * p);
 
-	wlr_scene_node_set_position(&c->scene->node, x, y);
-	c->animation.current = (struct wlr_box){
+	struct wlr_box box = {
 		.x = x,
 		.y = y,
 		.width = width,
 		.height = height,
 	};
-
-	c->is_pending_open_animation = false;
-	client_set_clip(c, 1.0f);
+	client_set_animated_geometry(c, box, 1.0f);
 }
 void client_animation_resume(Client *c, double remaining) {
 	if (!c || !c->scene)
@@ -1631,6 +1682,7 @@ void client_animation_resume(Client *c, double remaining) {
 			client_update_visibility(c);
 			c->animation.tagouted = true;
 			c->animation.current = c->geom;
+			client_set_clip(c, 1.0f);
 		}
 		c->need_output_flush = false;
 		return;
@@ -1968,6 +2020,9 @@ void client_set_unfocused_opacity_animation(Client *c) {
 void client_set_focused_opacity_animation(Client *c) {
 	client_decorations_set_active(c, true);
 	wlr_scene_node_lower_to_bottom(&c->border->node);
+	if (c->shadow) {
+		wlr_scene_node_lower_to_bottom(&c->shadow->node);
+	}
 
 	if (!config.animations) {
 		client_update_border_color(c);
